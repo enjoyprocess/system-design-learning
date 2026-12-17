@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Từ Điển Thuật Ngữ System Design (Glossary) — Reference</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+</head>
+<body>
+  <div class="container">
+    <nav class="topnav no-print">
+      <a class="brand" href="./roadmap.html">System Design Workspace</a>
+      <div class="links">
+        <a href="../lessons/0001-from-single-server-to-scale.html">Bài 0001: Từ 1 Server đến Scale</a>
+        <a href="../lessons/0002-networking-and-client-resilience.html">Bài 0002: Networking &amp; Resilience</a>
+        <a href="./roadmap.html">Lộ trình 16 tuần</a>
+        <a href="./glossary.html"><strong>Từ điển thuật ngữ (Glossary)</strong></a>
+      </div>
+    </nav>
+
+    <span class="badge">Reference Document</span>
+    <h1>Từ Điển Thuật Ngữ Cốt Lõi (System Design Glossary)</h1>
+    <p class="subtitle">
+      Tài liệu tra cứu nhanh các thuật ngữ chuẩn dùng trong phỏng vấn System Design. Mọi bài học trong workspace đều tuân thủ bộ thuật ngữ này.
+    </p>
+
+    <h2>1. Chỉ Số Hiệu Năng &amp; Độ Tin Cậy (Metrics &amp; Reliability)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:24%">Thuật ngữ</th>
+          <th>Định nghĩa chuẩn xác</th>
+          <th style="width:32%">Liên hệ thực tế / Android Analogy</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr id="latency">
+          <td><strong>Latency (Độ trễ)</strong></td>
+          <td>Thời gian để <em>một</em> request đi từ client đến server và nhận về phản hồi (thường đo bằng ms ở mức phân vị <code>p95</code>, <code>p99</code> thay vì trung bình cộng).</td>
+          <td>Giống thời gian render 1 frame (&lt;16.6ms cho 60fps). Một vài frame bị giật chính là <code>p99</code> tail latency.</td>
+        </tr>
+        <tr id="throughput">
+          <td><strong>Throughput / QPS / RPS</strong></td>
+          <td>Số lượng request hoặc lượng dữ liệu hệ thống xử lý được trong 1 giây (<em>Queries Per Second</em> / <em>Requests Per Second</em>).</td>
+          <td>Đường ống rộng hay hẹp: Latency là tốc độ xe chạy, Throughput là số làn đường.</td>
+        </tr>
+        <tr id="availability">
+          <td><strong>Availability (Tính sẵn sàng)</strong></td>
+          <td>Tỷ lệ thời gian hệ thống hoạt động bình thường. Đo bằng "số con số 9" (ví dụ: <strong>99.9%</strong> = 8.77 giờ downtime/năm; <strong>99.99%</strong> = 52.6 phút downtime/năm).</td>
+          <td>Hệ thống có <em>Single Point of Failure (SPOF)</em> không bao giờ đạt High Availability.</td>
+        </tr>
+        <tr id="spof">
+          <td><strong>SPOF (Single Point of Failure)</strong></td>
+          <td>Bất kỳ thành phần đơn lẻ nào mà nếu nó sập thì toàn bộ hệ thống ngừng hoạt động.</td>
+          <td>Giống <code>system_server</code> trên Android: nếu nó chết, toàn bộ UI/framework phải khởi động lại (soft reboot).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>2. Mở Rộng Hệ Thống (Scaling Building Blocks)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:24%">Thuật ngữ</th>
+          <th>Định nghĩa chuẩn xác</th>
+          <th style="width:32%">Đánh đổi (Trade-offs)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr id="vertical-scaling">
+          <td><strong>Vertical Scaling (Scale Up)</strong></td>
+          <td>Nâng cấp cấu hình của cùng 1 máy chủ (thêm CPU, RAM, ổ cứng NVMe).</td>
+          <td>Đơn giản, không phải sửa code, nhưng có trần giới hạn vật lý và vẫn là <strong>SPOF</strong>.</td>
+        </tr>
+        <tr id="horizontal-scaling">
+          <td><strong>Horizontal Scaling (Scale Out)</strong></td>
+          <td>Thêm nhiều máy chủ chạy song song để chia sẻ tải.</td>
+          <td>Khả năng mở rộng gần như vô hạn &amp; chống SPOF, nhưng đòi hỏi tầng Web phải <strong>Stateless</strong> và phát sinh bài toán đồng bộ dữ liệu.</td>
+        </tr>
+        <tr id="stateless">
+          <td><strong>Stateless Web Tier</strong></td>
+          <td>Web server không lưu trạng thái phiên làm việc (session) của user trong RAM cục bộ của riêng nó. Mọi server đều có thể phục vụ bất kỳ request nào.</td>
+          <td>Trạng thái phiên được đẩy ra kho lưu trữ dùng chung (như Redis hoặc JWT token).</td>
+        </tr>
+        <tr id="load-balancer">
+          <td><strong>Load Balancer (LB)</strong></td>
+          <td>Bộ cân bằng tải đứng trước cụm servers để phân phối lưu lượng truy cập đều đặn và tự động bỏ qua các server bị lỗi.</td>
+          <td>Bản thân Load Balancer cũng cần chạy theo cặp Active-Passive hoặc Active-Active để không biến thành SPOF.</td>
+        </tr>
+        <tr id="replication">
+          <td><strong>Database Replication</strong></td>
+          <td>Sao chép dữ liệu từ <strong>Leader (Master/Primary)</strong> chuyên nhận lệnh Ghi (Write) sang các <strong>Followers (Read Replicas)</strong> chuyên phục vụ lệnh Đọc (Read).</td>
+          <td>Tăng mạnh Throughput đọc, nhưng có độ trễ sao chép (<em>Replication Lag</em>) khiến user vừa ghi xong đọc ngay ở replica có thể chưa thấy dữ liệu mới.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Con Số Ước Lượng Cần Nhớ Thuộc Lòng (Back-of-the-Envelope)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Quy đổi nhanh</th>
+          <th>Giá trị xấp xỉ dùng trong phỏng vấn</th>
+          <th>Mẹo tính nhẩm nhanh</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1 ngày có bao nhiêu giây?</strong></td>
+          <td>86,400 giây ≈ <strong>10<sup>5</sup> giây (100,000s)</strong></td>
+          <td><code>10 triệu requests/ngày</code> ÷ <code>100,000</code> = <strong>100 QPS</strong> trung bình.</td>
+        </tr>
+        <tr>
+          <td><strong>Peak QPS (Tải đỉnh)</strong></td>
+          <td>Thường gấp <strong>2x đến 3x</strong> Average QPS</td>
+          <td>Nếu Average QPS = 100 → Thiết kế hệ thống chịu được <strong>200–300 Peak QPS</strong>.</td>
+        </tr>
+        <tr>
+          <td><strong>Lũy thừa của 2 sang Byte</strong></td>
+          <td>2<sup>10</sup> ≈ 1 KB · 2<sup>20</sup> ≈ 1 MB · 2<sup>30</sup> ≈ 1 GB · 2<sup>40</sup> ≈ 1 TB</td>
+          <td>1 ký tự ASCII = 1 Byte; UUID = 16 Bytes (hoặc 36 Bytes dạng chuỗi); 1 bức ảnh nén ≈ 200 KB – 1 MB.</td>
+        </tr>
+        <tr>
+          <td><strong>Độ trễ truy cập phần cứng</strong></td>
+          <td>RAM (Redis): <strong>~0.1 ms</strong> · SSD: <strong>~0.2–1 ms</strong> · Cùng Datacenter Network: <strong>~0.5 ms</strong> · Xuyên lục địa: <strong>~150 ms</strong></td>
+          <td>Đọc từ RAM nhanh hơn đọc ổ đĩa/mạng hàng chục đến hàng trăm lần.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>4. Mạng &amp; Khả Năng Chống Chịu (Networking &amp; Resilience)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:24%">Thuật ngữ</th>
+          <th>Định nghĩa chuẩn xác</th>
+          <th style="width:32%">Liên hệ thực tế / Android Analogy</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr id="http2-http3">
+          <td><strong>HTTP/2 &amp; HTTP/3 (QUIC)</strong></td>
+          <td>HTTP/2 ghép nhiều stream trên 1 kết nối TCP (Multiplexing); HTTP/3 chạy trên UDP (QUIC) loại bỏ TCP Head-of-Line blocking và hỗ trợ Connection Migration.</td>
+          <td>Connection Migration giữ nguyên kết nối khi điện thoại Android chuyển từ Wi-Fi sang 4G/5G mà không cần bắt tay lại.</td>
+        </tr>
+        <tr id="grpc">
+          <td><strong>gRPC &amp; Protocol Buffers</strong></td>
+          <td>Framework RPC hiệu năng cao dùng định dạng nhị phân Protobuf chạy trên HTTP/2, tối ưu cho giao tiếp nội bộ giữa các Microservices.</td>
+          <td>Tương đương <strong>Binder IPC + AIDL/Parcelable</strong> trên Android nhưng chạy qua mạng.</td>
+        </tr>
+        <tr id="realtime-protocols">
+          <td><strong>Short / Long Polling, SSE &amp; WebSocket</strong></td>
+          <td>Các kỹ thuật cập nhật dữ liệu thời gian thực: Polling hỏi lặp, SSE đẩy 1 chiều qua HTTP, WebSocket mở kênh TCP 2 chiều bền vững.</td>
+          <td>Khi app Android vào nền (Doze mode), đóng WebSocket và dùng <strong>FCM/APNs</strong> để tiết kiệm pin.</td>
+        </tr>
+        <tr id="backoff-jitter">
+          <td><strong>Exponential Backoff &amp; Full Jitter</strong></td>
+          <td>Tăng dần thời gian chờ theo hàm mũ kèm khoảng ngẫu nhiên: <code>random(0, min(cap, base * 2^attempt))</code> để phá vỡ hiệu ứng Thundering Herd khi hàng loạt client cùng retry.</td>
+          <td>Tránh hàng triệu thiết bị Android bị rớt mạng cùng thức dậy đánh sập server vào đúng một giây.</td>
+        </tr>
+        <tr id="idempotency">
+          <td><strong>Idempotency (Tính lũy đẳng)</strong></td>
+          <td>Tính chất đảm bảo một yêu cầu dù bị gửi lặp lại nhiều lần (do client retry khi timeout) vẫn chỉ tạo ra kết quả như thực thi đúng 1 lần nhờ gắn <code>Idempotency-Key</code>.</td>
+          <td>Giúp lệnh <code>POST /v1/crashes</code> gắn <code>event_id</code> an toàn khi retry mà không lưu trùng crash log.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>

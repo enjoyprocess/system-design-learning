@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bài 0001: Từ 1 Server Đến Hàng Triệu Users &amp; Khung 4 Bước Phỏng Vấn</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+</head>
+<body>
+  <div class="container">
+    <nav class="topnav no-print">
+      <a class="brand" href="../reference/roadmap.html">System Design Workspace</a>
+      <div class="links">
+        <a href="./0001-from-single-server-to-scale.html"><strong>Bài 0001: Từ 1 Server đến Scale</strong></a>
+        <a href="./0002-networking-and-client-resilience.html">Bài 0002: Networking &amp; Resilience</a>
+        <a href="../reference/roadmap.html">Lộ trình 16 tuần</a>
+        <a href="../reference/glossary.html">Từ điển thuật ngữ (Glossary)</a>
+      </div>
+    </nav>
+
+    <span class="badge">Lesson 0001 · Giai đoạn 1</span>
+    <span class="badge android">Kỹ năng mục tiêu: Ước lượng tải &amp; Mở rộng kiến trúc cơ bản</span>
+    <h1>Từ 1 Server Đến Hàng Triệu Người Dùng &amp; Khung 4 Bước Phỏng Vấn</h1>
+    <p class="subtitle">
+      Mục tiêu bài học: Nắm vững quy trình 4 bước giải đề phỏng vấn System Design, tự tính nhẩm nhanh QPS/Storage trong 60 giây, và hiểu 4 bước tiến hóa kiến trúc khi một ứng dụng tăng trưởng từ 1 user lên 1 triệu users.
+    </p>
+
+    <div class="callout">
+      <div class="callout-title">📚 Nguồn tham khảo chính (Primary High-Trust Sources)</div>
+      <p style="margin-bottom:0">
+        Bài học này được tổng hợp và đối chiếu từ chương <em>"Scale From Zero To Millions Of Users"</em> trong <a href="https://bytebytego.com/" target="_blank" rel="noopener">System Design Interview Vol. 1 (Alex Xu)</a> và phần <em>Scalability Step-by-Step</em> của <a href="https://github.com/donnemartin/system-design-primer#system-design-topics-start-here" target="_blank" rel="noopener">The System Design Primer (Donne Martin)</a>. Hãy mở kèm <a href="../reference/glossary.html">Từ điển thuật ngữ (Glossary)</a> khi đọc.
+      </p>
+    </div>
+
+    <h2>1. Khung 4 Bước Dẫn Dắt Buổi Phỏng Vấn (45 Phút)</h2>
+    <p>
+      Sai lầm phổ biến nhất của ứng viên Junior/Mid khi nghe đề bài <em>"Hãy thiết kế hệ thống X"</em> là lao ngay vào vẽ hộp (Kafka, Redis, Microservices). Trong phỏng vấn thực tế tại Big Tech (<a href="https://www.hellointerview.com/learn/system-design/in-a-hurry/introduction" target="_blank" rel="noopener">Hello Interview Framework</a>), đề bài cố tình mơ hồ để kiểm tra cách bạn làm rõ yêu cầu. Hãy luôn đi theo 4 bước:
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:22%">Bước</th>
+          <th style="width:16%">Thời lượng</th>
+          <th>Việc bạn cần làm</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. Clarify &amp; Estimate</strong></td>
+          <td>Phút 0–10</td>
+          <td>Chốt 3–4 tính năng cốt lõi (Functional Requirements), tỷ lệ Đọc/Ghi, <a href="../reference/glossary.html#latency">Latency</a>, <a href="../reference/glossary.html#availability">Availability</a> và tính nhẩm <a href="../reference/glossary.html#throughput">QPS</a> / Storage.</td>
+        </tr>
+        <tr>
+          <td><strong>2. High-Level Design</strong></td>
+          <td>Phút 10–20</td>
+          <td>Định nghĩa API cơ bản, lược đồ dữ liệu chính, và vẽ sơ đồ kiến trúc tổng thể từ Client → Load Balancer → Services → DB.</td>
+        </tr>
+        <tr>
+          <td><strong>3. Deep Dive</strong></td>
+          <td>Phút 20–40</td>
+          <td>Tập trung giải quyết 1–2 nút cổ chai (bottlenecks) lớn nhất theo con số ước lượng ở Bước 1 (ví dụ: xử lý Hot Key, Sharding, chống mất dữ liệu).</td>
+        </tr>
+        <tr>
+          <td><strong>4. Wrap Up</strong></td>
+          <td>Phút 40–45</td>
+          <td>Tự chỉ ra các điểm <a href="../reference/glossary.html#spof">SPOF</a> còn tồn đọng, cách giám sát (monitoring/alerting) và tóm tắt các đánh đổi (trade-offs).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>2. Quy Tắc Tính Nhẩm Nhanh 60 Giây (Back-of-the-Envelope)</h2>
+    <p>
+      Trong phòng thi bạn không cần tính chính xác đến từng chữ số thập phân; người phỏng vấn muốn xem bạn có biết quy mô hệ thống là <strong>100 QPS</strong> (1 SQL server dư sức gánh) hay <strong>100,000 QPS</strong> (bắt buộc phải phân tán) hay không.
+    </p>
+    <ul>
+      <li><strong>Quy tắc vàng 10<sup>5</sup> giây:</strong> 1 ngày có <code>86,400 giây</code> → Hãy làm tròn thành <strong><code>100,000 giây (10<sup>5</sup>s)</code></strong>.</li>
+      <li><strong>Công thức Average QPS:</strong> <code>(Số người dùng hoạt động mỗi ngày DAU × Số request/người/ngày) ÷ 100,000</code>.</li>
+      <li><strong>Công thức Peak QPS:</strong> <code>Average QPS × 2</code> (hoặc <code>× 3</code> nếu dịch vụ có giờ cao điểm rõ rệt như gọi đồ ăn, xem bóng đá).</li>
+    </ul>
+
+    <div class="simulator">
+      <h3>🧮 Trình Mô Phỏng Ước Lượng Tải &amp; Kiến Trúc Đề Xuất</h3>
+      <p style="font-size:0.93rem; color:var(--text-muted)">
+        Kéo thanh trượt để xem khi lượng người dùng (DAU) tăng lên, con số QPS thay đổi ra sao và kiến trúc nào là vừa đủ (tránh over-engineering):
+      </p>
+      <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:1rem; margin:1rem 0;">
+        <div>
+          <label for="dauInput" style="font-weight:600; font-size:0.9rem;">DAU (Người dùng/ngày): <span id="dauLabel">1,000,000</span></label>
+          <input id="dauInput" type="range" min="10000" max="50000000" step="10000" value="1000000" style="width:100%; margin-top:0.4rem;" />
+        </div>
+        <div>
+          <label for="readInput" style="font-weight:600; font-size:0.9rem;">Số lần Đọc / user / ngày: <span id="readLabel">20</span></label>
+          <input id="readInput" type="range" min="1" max="100" step="1" value="20" style="width:100%; margin-top:0.4rem;" />
+        </div>
+        <div>
+          <label for="writeInput" style="font-weight:600; font-size:0.9rem;">Số lần Ghi / user / ngày: <span id="writeLabel">2</span></label>
+          <input id="writeInput" type="range" min="1" max="20" step="1" value="2" style="width:100%; margin-top:0.4rem;" />
+        </div>
+      </div>
+
+      <div style="background:var(--surface-alt); padding:1rem 1.25rem; border-radius:8px; display:flex; flex-wrap:wrap; gap:1.5rem; justify-content:space-between; align-items:center;">
+        <div>
+          <div style="font-size:0.82rem; color:var(--text-muted)">READ QPS (Avg / Peak 2x)</div>
+          <div id="readQpsOut" style="font-size:1.3rem; font-weight:700; color:var(--accent)">200 / 400 QPS</div>
+        </div>
+        <div>
+          <div style="font-size:0.82rem; color:var(--text-muted)">WRITE QPS (Avg / Peak 2x)</div>
+          <div id="writeQpsOut" style="font-size:1.3rem; font-weight:700; color:var(--android)">20 / 40 QPS</div>
+        </div>
+        <div style="flex:1; min-width:240px;">
+          <div style="font-size:0.82rem; color:var(--text-muted)">Khuyến nghị kiến trúc tương ứng:</div>
+          <div id="archAdvice" style="font-size:0.95rem; font-weight:600;">Load Balancer + 2–3 Stateless Web Servers + 1 Primary DB kèm Read Replica &amp; Redis Cache.</div>
+        </div>
+      </div>
+    </div>
+
+    <h2>3. Bốn Bước Tiến Hóa Từ 1 Server Lên Hàng Triệu Users</h2>
+
+    <div class="callout android-bridge">
+      <div class="callout-title">🤖 Liên Hệ Tư Duy Từ Android System</div>
+      <p style="margin-bottom:0">
+        Trên Android, khi ứng dụng mới viết, người mới thường để cả xử lý JSON, đọc SQLite lẫn vẽ UI trên <strong>Main Thread</strong>. Khi dữ liệu lớn dần, app bị giật khung hình và dính <strong>ANR</strong>. Bạn giải quyết bằng cách: (1) Tách công việc I/O ra Background Thread/Process, (2) Thêm <code>LruCache</code> trên RAM để không phải đọc SQLite liên tục, và (3) Dùng <code>Looper/MessageQueue</code> để xếp hàng tác vụ. Quá trình mở rộng Backend từ 1 server lên hàng triệu users diễn ra với <strong>logic y hệt</strong>!
+      </p>
+    </div>
+
+    <h3>Bước tiến 1: Tách Web Tier và Database Tier</h3>
+    <p>
+      Khi chạy cả Web Server lẫn Database trên cùng 1 máy chủ, nếu ổ đĩa DB đầy hoặc truy vấn SQL ngốn 100% CPU, toàn bộ Web Server chết theo. Bước đầu tiên luôn là <strong>tách riêng Web Server (xử lý logic) và Database Server (lưu trữ)</strong> để có thể mở rộng độc lập (<a href="https://github.com/donnemartin/system-design-primer#clones" target="_blank" rel="noopener">System Design Primer: Clones</a>).
+    </p>
+
+    <h3>Bước tiến 2: Biến Web Tier thành Stateless &amp; Đặt sau Load Balancer</h3>
+    <p>
+      Nếu 1 Web Server bị quá tải hoặc sập nguồn (<a href="../reference/glossary.html#spof">SPOF</a>), ta cần chạy nhiều Web Servers song song (<a href="../reference/glossary.html#horizontal-scaling">Horizontal Scaling</a>) đứng sau một <a href="../reference/glossary.html#load-balancer">Load Balancer</a>.
+    </p>
+    <p>
+      <strong>Điều kiện tiên quyết:</strong> Nếu Server 1 lưu trạng thái đăng nhập (Session) của User A trong RAM của riêng nó, thì khi Load Balancer điều hướng request tiếp theo của User A sang Server 2, Server 2 sẽ báo <em>"Chưa đăng nhập!"</em>. Do đó, ta phải biến Web Tier thành <a href="../reference/glossary.html#stateless">Stateless</a> bằng cách đẩy dữ liệu Session ra một kho dùng chung (như Redis hoặc Database) hoặc dùng token tự chứa (JWT).
+    </p>
+
+    <h3>Bước tiến 3: Mở rộng tầng Database bằng Leader-Follower Replication</h3>
+    <p>
+      Khi đã có 10 Web Servers mà tất cả cùng đập vào 1 Database duy nhất, Database trở thành nút cổ chai mới. Vì đa số ứng dụng có lượng Đọc nhiều gấp nhiều lần lượng Ghi (ví dụ tỷ lệ 90% Read : 10% Write), ta áp dụng <a href="../reference/glossary.html#replication">Leader-Follower Replication</a>:
+    </p>
+    <ul>
+      <li><strong>Leader (Primary DB):</strong> Chỉ nhận các lệnh thay đổi dữ liệu (<code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>).</li>
+      <li><strong>Followers (Read Replicas):</strong> Nhận bản sao log từ Leader và phục vụ toàn bộ các lệnh đọc (<code>SELECT</code>).</li>
+    </ul>
+    <p>
+      <em>Đánh đổi cần nhớ khi đi phỏng vấn:</em> Vì quá trình sao chép từ Leader sang Follower qua mạng tốn vài mili-giây đến vài giây (<strong>Replication Lag</strong>), nếu user vừa bấm "Đổi ảnh đại diện" (ghi vào Leader) rồi trang web lập tức tải lại (đọc từ một Follower chưa kịp đồng bộ), user sẽ tưởng ảnh chưa được đổi! Giải pháp là áp dụng <strong>Read-your-own-writes consistency</strong>: luôn đọc thông tin của chính user đó từ Leader trong vài giây đầu sau khi cập nhật (<a href="https://dataintensive.net/" target="_blank" rel="noopener">DDIA, Chương 5: Replication</a>).
+    </p>
+
+    <h3>Bước tiến 4: Thêm Tầng Cache (Redis) &amp; CDN</h3>
+    <p>
+      Đọc từ RAM (<a href="../reference/glossary.html">~0.1 ms</a>) nhanh gấp hàng chục lần đọc từ ổ đĩa Database. Bằng cách đặt một tầng <strong>Cache (như Redis)</strong> bên cạnh Database theo mô hình <em>Cache-Aside</em> (kiểm tra Cache trước → nếu có thì trả về ngay; nếu không có mới đọc DB rồi nạp vào Cache) và đẩy ảnh/video/JS tĩnh ra <strong>CDN (Content Delivery Network)</strong> nằm sát vị trí địa lý của người dùng, ta giảm được tới 80–95% tải đọc cho Database.
+    </p>
+
+    <div class="quiz-section">
+      <h2>4. Kiểm Tra Trí Nhớ Dài Hạn (Retrieval Practice)</h2>
+      <p>
+        Hãy trả lời 3 câu hỏi tình huống dưới đây mà không nhìn lại bài viết để củng cố trí nhớ dài hạn (Storage Strength):
+      </p>
+
+      <!-- Quiz 1: All options have exactly 8 words -->
+      <div class="quiz-card" data-correct="1" data-explanation="Để Load Balancer có thể gửi request của bất kỳ user nào tới bất kỳ Web Server nào mà không mất phiên đăng nhập, trạng thái phiên (session state) phải được tách khỏi RAM cục bộ và đưa ra kho lưu trữ dùng chung (như Redis).">
+        <div class="quiz-question">
+          Câu 1: Để mở rộng tầng Web theo chiều ngang (Horizontal Scaling) phía sau Load Balancer, thay đổi kiến trúc bắt buộc nào cần thực hiện đối với dữ liệu phiên đăng nhập (Session)?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Nâng cấp phần cứng cho máy chủ chính</button>
+          <button class="quiz-option">Tách trạng thái phiên ra kho dùng chung</button>
+          <button class="quiz-option">Gộp chung tầng ứng dụng vào dữ liệu</button>
+          <button class="quiz-option">Lưu trực tiếp phiên vào tệp cục bộ</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <!-- Quiz 2: All options have exactly 7 words -->
+      <div class="quiz-card" data-correct="2" data-explanation="20 triệu DAU × 5 requests/ngày = 100,000,000 requests/ngày. Chia cho 100,000 giây/ngày (10^5s) = 1,000 QPS trung bình.">
+        <div class="quiz-question">
+          Câu 2: Một dịch vụ có 20 triệu người dùng hoạt động mỗi ngày (DAU), trung bình mỗi người thực hiện 5 truy vấn/ngày. Sử dụng quy tắc làm tròn 10<sup>5</sup> giây/ngày, lưu lượng truy vấn trung bình (Average QPS) là bao nhiêu?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Trung bình khoảng một trăm mỗi giây</button>
+          <button class="quiz-option">Trung bình khoảng hai trăm mỗi giây</button>
+          <button class="quiz-option">Trung bình khoảng một nghìn mỗi giây</button>
+          <button class="quiz-option">Trung bình khoảng mười nghìn mỗi giây</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <!-- Quiz 3: All options have exactly 8 words -->
+      <div class="quiz-card" data-correct="0" data-explanation="Do độ trễ sao chép bất đồng bộ (Replication Lag) từ Leader sang Read Replica, nếu client đọc ngay lập tức từ một Replica chưa kịp nhận bản cập nhật mới nhất, người dùng sẽ nhìn thấy dữ liệu cũ.">
+        <div class="quiz-question">
+          Câu 3: Trong mô hình cơ sở dữ liệu Leader-Follower bất đồng bộ, hiện tượng gì có thể xảy ra nếu người dùng vừa cập nhật hồ sơ trên Leader rồi lập tức đọc lại từ một Follower?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Người dùng đọc phải dữ liệu cũ trước</button>
+          <button class="quiz-option">Máy chủ chính bị xóa mất bảng gốc</button>
+          <button class="quiz-option">Bộ cân bằng tải tự động ngắt mạng</button>
+          <button class="quiz-option">Bộ nhớ đệm tự động ghi đè khóa</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+    </div>
+
+    <h2>5. Bài Tập Chẩn Đoán Lỗi Kiến Trúc (Architecture Debugging)</h2>
+    <div class="callout warning">
+      <div class="callout-title">🚨 Tình huống sự cố thực tế trên <strong>DroidPulse v0</strong></div>
+      <p>
+        Đội ngũ vừa phát hành bản cập nhật Android app mới có lỗi gây crash liên tục ở startup. Ngay lập tức, <strong>DroidPulse v0</strong> nhận một cơn bão <strong>50,000 QPS</strong> gửi Crash Log và kiểm tra Remote Config. Kiến trúc hiện tại của DroidPulse v0 chỉ gồm:
+      </p>
+      <ul>
+        <li><strong>1 máy chủ vật lý duy nhất</strong> chạy đồng thời cả <strong>FastAPI Web App</strong> lẫn <strong>PostgreSQL Database</strong>.</li>
+        <li>Phiên đăng nhập của kỹ sư xem Dashboard đang được lưu trong một <strong>Python <code>dict</code> nằm trên RAM</strong> của process FastAPI.</li>
+        <li>Mọi request đọc Remote Config đều query thẳng <code>SELECT</code> vào PostgreSQL.</li>
+      </ul>
+      <p style="margin-bottom:0">
+        <strong>Nhiệm vụ của bạn (trả lời trong chat):</strong> Hãy chỉ ra ít nhất <strong>3 điểm sập (failure points)</strong> sẽ xảy ra ngay lập tức trong sơ đồ trên khi cơn bão 50,000 QPS ập tới, và đề xuất <strong>các bước mở rộng đầu tiên</strong> theo đúng thứ tự ưu tiên!
+      </p>
+    </div>
+
+    <div class="teacher-footer">
+      <strong>👨‍🏫 Nhắc nhở từ Giáo viên (Agent):</strong><br/>
+      Sau khi xem xong <a href="../reference/roadmap.html">Lộ trình v2 (16 tuần)</a>, làm 3 câu quiz và đọc tình huống <strong>DroidPulse v0</strong> ở trên, hãy quay lại cửa sổ chat để luyện tập 1 trong 2 thử thách (hoặc cả hai):
+      <ol style="margin:0.5rem 0 0; padding-left:1.3rem;">
+        <li><strong>Tính nhẩm 1 phút (Back-of-the-Envelope):</strong> <em>"Nếu thiết kế DroidPulse thu thập Crash Log từ 50 triệu thiết bị Android trên toàn cầu (mỗi máy gửi 2 bản tin/ngày, mỗi bản tin nặng 10 KB), hãy tính nhẩm Write QPS trung bình, Peak Write QPS (3x), và dung lượng ổ đĩa cần lưu trong 1 ngày!"</em></li>
+        <li><strong>Chẩn đoán lỗi kiến trúc (Mục 5):</strong> Chỉ ra 3 điểm nghẽn / SPOF của DroidPulse v0 ở tình huống 50,000 QPS và cách bạn gỡ từng nút cổ chai.</li>
+      </ol>
+    </div>
+  </div>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    const dauInput = document.getElementById('dauInput');
+    const readInput = document.getElementById('readInput');
+    const writeInput = document.getElementById('writeInput');
+    const dauLabel = document.getElementById('dauLabel');
+    const readLabel = document.getElementById('readLabel');
+    const writeLabel = document.getElementById('writeLabel');
+    const readQpsOut = document.getElementById('readQpsOut');
+    const writeQpsOut = document.getElementById('writeQpsOut');
+    const archAdvice = document.getElementById('archAdvice');
+
+    function updateSim() {
+      const dau = parseInt(dauInput.value, 10);
+      const reads = parseInt(readInput.value, 10);
+      const writes = parseInt(writeInput.value, 10);
+
+      dauLabel.textContent = dau.toLocaleString('en-US');
+      readLabel.textContent = reads;
+      writeLabel.textContent = writes;
+
+      const avgRead = Math.round((dau * reads) / 100000);
+      const peakRead = avgRead * 2;
+      const avgWrite = Math.round((dau * writes) / 100000);
+      const peakWrite = avgWrite * 2;
+
+      readQpsOut.textContent = avgRead.toLocaleString('en-US') + ' / ' + peakRead.toLocaleString('en-US') + ' QPS';
+      writeQpsOut.textContent = avgWrite.toLocaleString('en-US') + ' / ' + peakWrite.toLocaleString('en-US') + ' QPS';
+
+      if (peakRead < 100 && peakWrite < 50) {
+        archAdvice.textContent = '1–2 Web Servers + 1 PostgreSQL DB (kèm 1 Standby dự phòng chống SPOF) là đủ.';
+      } else if (peakWrite < 2000) {
+        archAdvice.textContent = 'Load Balancer + Cụm Stateless Web Servers + 1 Primary DB kèm Read Replicas + Redis Cache.';
+      } else {
+        archAdvice.textContent = 'Tải Ghi rất lớn! Cần thêm Message Queue (Kafka) đệm tải ghi + Database Sharding / NoSQL (Cassandra).';
+      }
+    }
+
+    dauInput.addEventListener('input', updateSim);
+    readInput.addEventListener('input', updateSim);
+    writeInput.addEventListener('input', updateSim);
+    updateSim();
+  </script>
+</body>
+</html>

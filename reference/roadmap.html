@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kế Hoạch Học System Design v2 (Hybrid &amp; Xoắn Ốc 16 Tuần) — Reference</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+</head>
+<body>
+  <div class="container">
+    <nav class="topnav no-print">
+      <a class="brand" href="./roadmap.html">System Design Workspace</a>
+      <div class="links">
+        <a href="../lessons/0001-from-single-server-to-scale.html">Bài 0001: Từ 1 Server đến Scale</a>
+        <a href="../lessons/0002-networking-and-client-resilience.html">Bài 0002: Networking &amp; Resilience</a>
+        <a href="./roadmap.html"><strong>Lộ trình v2 (16 tuần)</strong></a>
+        <a href="./glossary.html">Từ điển thuật ngữ (Glossary)</a>
+      </div>
+    </nav>
+
+    <span class="badge">Reference Document · v2</span>
+    <span class="badge android">Hybrid: Android System + Full Distributed Backend</span>
+    <h1>Lộ Trình Học &amp; Thực Hành System Design v2 (16 Tuần)</h1>
+    <p class="subtitle">
+      Mô hình <strong>Xoắn Ốc (Spiral)</strong> dành riêng cho kỹ sư <strong>Android System</strong>: phủ kín 100% kiến thức lõi Distributed Backend (không hổng nền tảng), tích hợp thiết kế phía Mobile Client, thực hành xuyên suốt trên <strong>1 dự án xương sống duy nhất (Python FastAPI + Docker Compose)</strong> với nhịp độ 30–60 phút/ngày.
+    </p>
+
+    <div class="callout">
+      <div class="callout-title">🏗️ Dự Án Xương Sống Xuyên Suốt (<code>./labs/droidpulse/</code>): Nền Tảng <strong>DroidPulse</strong></div>
+      <p>
+        Thay vì học lý thuyết rời rạc 8 tuần rồi làm các bài lab nhỏ lẻ, mỗi tuần học 1 building block mới bạn sẽ <strong>nâng cấp trực tiếp vào cùng một hệ thống DroidPulse</strong> (nền tảng <em>Device Telemetry, Crash Reporting &amp; Remote Config/Push</em> cho hàng triệu thiết bị Android) bằng <strong>Python (FastAPI) + Docker Compose</strong>:
+      </p>
+      <ul style="margin-bottom:0">
+        <li><strong>Luồng Đọc nặng (Read-heavy — Remote Config &amp; Dashboard):</strong> Chạm ngay <em>Load Balancer, Stateless Web Tier, Redis Cache (Cache-Aside, Hot Key, Stampede), Read Replicas, CDN</em>.</li>
+        <li><strong>Luồng Ghi nặng (Write-heavy — Crash Log &amp; Heartbeat):</strong> Chạm ngay <em>Rate Limiter (chống bão crash sau bản update lỗi), Message Queue (Kafka), Idempotency, SQL vs NoSQL, Sharding &amp; Consistent Hashing</em>.</li>
+        <li><strong>Góc nhìn Hybrid (Android Client ↔ Backend):</strong> <em>Batching &amp; Compression, Offline-first local queue, Exponential Backoff + Jitter, Push/WebSocket/SSE, Battery &amp; Network resilience</em>.</li>
+      </ul>
+    </div>
+
+    <div class="callout android-bridge">
+      <div class="callout-title">💡 Lợi Thế "Bất Đối Xứng" Của Kỹ Sư Android System</div>
+      <p style="margin-bottom:0">
+        Một chiếc điện thoại Android thực chất là một <strong>hệ thống phân tán thu nhỏ nằm trên 1 thiết bị</strong> (nhiều process giao tiếp qua Binder IPC, quản lý tài nguyên ngặt nghèo, bất đồng bộ qua Looper/Handler, cache đa tầng). Khi học Backend System Design, ta phóng chiếu các cơ chế này từ <em>Inter-Process (1 máy)</em> sang <em>Inter-Node (nhiều máy qua mạng bất định)</em>.
+      </p>
+    </div>
+
+    <h2>Bảng Quy Chiếu Tư Duy: Android System ↔ Distributed Backend</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Khái niệm trong Android System</th>
+          <th>Tương đương ở Distributed Backend</th>
+          <th>Điểm khác biệt cốt lõi cần lưu ý (Network Fallacies)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Binder IPC &amp; AIDL</strong><br/>Giao tiếp liên tiến trình trên cùng kernel</td>
+          <td><strong>RPC (gRPC) / REST API</strong><br/>Giao tiếp giữa các Microservices</td>
+          <td>Qua mạng có thể rớt gói tin, độ trễ vọt từ µs lên hàng chục ms, cần Retry + Idempotency.</td>
+        </tr>
+        <tr>
+          <td><strong>ServiceManager</strong><br/>Đăng ký và tra cứu System Services</td>
+          <td><strong>Service Discovery &amp; API Gateway</strong><br/>Consul, Etcd, Envoy, Kong</td>
+          <td>Nodes liên tục chết/sống lại (autoscaling); cần Health Check &amp; Heartbeat định kỳ.</td>
+        </tr>
+        <tr>
+          <td><strong>Looper / Handler / MessageQueue</strong><br/>Xử lý bất đồng bộ tránh nghẽn Main Thread</td>
+          <td><strong>Message Queue / Event Streaming</strong><br/>RabbitMQ, Apache Kafka, AWS SQS</td>
+          <td>Message cần lưu bền vững trên đĩa (durability), hỗ trợ nhiều Consumer groups và xử lý duplicate.</td>
+        </tr>
+        <tr>
+          <td><strong>LruCache (RAM) + DiskLruCache</strong><br/>Tăng tốc load ảnh/dữ liệu trên thiết bị</td>
+          <td><strong>Distributed Cache &amp; CDN</strong><br/>Redis, Memcached, Cloudflare CDN</td>
+          <td>Bài toán <em>Cache Invalidation</em>, <em>Cache Stampede</em> (hàng vạn request cùng đập vào DB khi hết hạn cache).</td>
+        </tr>
+        <tr>
+          <td><strong>ANR &amp; System Server Watchdog</strong><br/>Phát hiện tiến trình treo quá 5s</td>
+          <td><strong>Timeouts, Circuit Breaker &amp; Rate Limiter</strong><br/>Chống lỗi dây chuyền (Cascading Failure)</td>
+          <td>Một service chậm có thể làm cạn kiệt thread pool của toàn bộ hệ thống gọi nó nếu không ngắt mạch sớm.</td>
+        </tr>
+        <tr>
+          <td><strong>SQLite &amp; ContentProvider</strong><br/>Lưu trữ cục bộ trên 1 thiết bị</td>
+          <td><strong>Distributed Databases (SQL / NoSQL)</strong><br/>PostgreSQL, Cassandra, DynamoDB</td>
+          <td>Phải chia nhỏ dữ liệu ra nhiều máy (<em>Sharding</em>) và sao chép dự phòng (<em>Replication</em>) → Đánh đổi CAP.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>Lộ Trình Xoắn Ốc 4 Giai Đoạn (16 Tuần · Tách Rõ Core vs Deep-Dive)</h2>
+    <p>
+      Mỗi tuần chỉ tập trung vào <strong>1 nguồn độ khó chính</strong> (chọn <strong>Python/FastAPI</strong> để không tốn thời gian vật lộn với Rust borrow checker ở giai đoạn này). Các phần <strong>[Core]</strong> bắt buộc nắm vững cho 80% đề phỏng vấn; phần <strong>[Deep-Dive]</strong> chỉ mở khi đã vững Core. Cứ <strong>mỗi 2 tuần</strong> có 1 buổi <strong>Mini-Mock / Architecture Debugging (15 phút)</strong> để rèn phản xạ phòng thi ngay từ sớm.
+    </p>
+
+    <div class="grid-2">
+      <div class="card">
+        <span class="badge">Giai đoạn 1 · Tuần 1–4</span>
+        <h3>Core Architecture &amp; Vận Hành v1 (0 → 10k QPS)</h3>
+        <p>Xây dựng bộ khung phỏng vấn 4 bước và đưa DroidPulse từ 1 server đơn lẻ lên cụm Stateless có Cache &amp; Load Balancer.</p>
+        <ul style="padding-left:1.2rem; margin-bottom:0">
+          <li><strong>Tuần 1 [Core]:</strong> Khung 4 bước phỏng vấn + Ước lượng tải (Back-of-the-envelope) + Vẽ kiến trúc DroidPulse v1 (Single Server → Stateless + DB).</li>
+          <li><strong>Tuần 2 [Core + Hybrid]:</strong> Networking &amp; Client-Server Resilience (HTTP/2, gRPC, WebSocket vs Long Polling, Retry + Exponential Backoff + Jitter từ Android client). <br/>🎯 <strong>Mini-Mock #1 (15p)</strong>.</li>
+          <li><strong>Tuần 3 [Core]:</strong> Load Balancing (L4 vs L7) + CDN.<br/>🛠️ <strong>Lab v1:</strong> Docker Compose (Nginx LB + 2 FastAPI instances + Postgres) &amp; test tắt 1 node.</li>
+          <li><strong>Tuần 4 [Core]:</strong> Distributed Caching (Redis, Cache-Aside, Eviction, Stampede/Hot Key).<br/>🛠️ <strong>Lab v2:</strong> Gắn Redis cho API Remote Config của DroidPulse. <br/>🎯 <strong>Mini-Mock #2 (15p)</strong>.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <span class="badge">Giai đoạn 2 · Tuần 5–8</span>
+        <h3>Data &amp; Async Core (10k → 100k QPS)</h3>
+        <p>Giải quyết tầng khó nhất: mở rộng Database, phân tải dữ liệu và đệm bão ghi bất đồng bộ bằng hàng đợi.</p>
+        <ul style="padding-left:1.2rem; margin-bottom:0">
+          <li><strong>Tuần 5 [Core]:</strong> SQL vs NoSQL &amp; Indexing (chọn DB cho User/Config vs Crash Log). <em>[Deep-Dive: B-Tree vs LSM-Tree internals]</em>.<br/>🛠️ <strong>Lab v3:</strong> Benchmark query có/không có Index trên dữ liệu lớn.</li>
+          <li><strong>Tuần 6 [Core]:</strong> Replication (Leader-Follower, Replication Lag, Read-your-own-writes). <em>[Deep-Dive: Multi-Leader &amp; Leaderless]</em>.<br/>🛠️ <strong>Lab v4:</strong> Cấu hình Postgres Read Replica trong Docker Compose. <br/>🎯 <strong>Mini-Mock #3 (15p)</strong>.</li>
+          <li><strong>Tuần 7 [Core]:</strong> Sharding / Partitioning &amp; Consistent Hashing (Virtual Nodes, xử lý Hot Shard).</li>
+          <li><strong>Tuần 8 [Core]:</strong> Message Queue (Kafka vs RabbitMQ), Backpressure, Idempotency &amp; CAP/PACELC thực chiến. <em>[Deep-Dive: Saga pattern]</em>.<br/>🛠️ <strong>Lab v5:</strong> Đưa Kafka/Queue vào luồng ghi Crash Log để chịu tải đột biến. <br/>🎯 <strong>Mini-Mock #4 (15p)</strong>.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <span class="badge">Giai đoạn 3 · Tuần 9–12</span>
+        <h3>Core Interview Patterns &amp; Hybrid Deep-Dive</h3>
+        <p>Lắp ghép building blocks để giải các bài toán phỏng vấn kinh điển kết hợp chiều sâu Mobile/Android System.</p>
+        <ul style="padding-left:1.2rem; margin-bottom:0">
+          <li><strong>Tuần 9 [Core]:</strong> Thiết kế <strong>Rate Limiter</strong> (Token Bucket / Sliding Window) &amp; <strong>Unique ID Generator</strong> (Snowflake).<br/>🛠️ <strong>Lab v6:</strong> Redis Lua Rate Limiter cho DroidPulse. <em>(Tùy chọn nâng cao: có thể thử viết lại module Rate Limiter/Consistent Hashing bằng Rust sau mốc này)</em>.</li>
+          <li><strong>Tuần 10 [Core]:</strong> Bài toán kinh điển #1 &amp; #2: <strong>URL Shortener</strong> + <strong>News Feed</strong> (Fan-out on Write vs Read + Mobile Pagination/Feed Cache).</li>
+          <li><strong>Tuần 11 [Core]:</strong> Bài toán kinh điển #3 &amp; #4: <strong>Real-time Chat</strong> + <strong>Notification System</strong> (WebSocket, Presence Service, FCM/APNs, Offline Sync).</li>
+          <li><strong>Tuần 12 [Hybrid]:</strong> <strong>Mobile/Android System Design chuyên sâu</strong> (Offline-first Sync Engine, Local DB/Cache invalidation, Bandwidth/Battery trade-offs). <br/>🎯 <strong>Mini-Mock #5 (15p)</strong>.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <span class="badge">Giai đoạn 4 · Tuần 13–16</span>
+        <h3>Case Studies Nâng Cao &amp; Mock Interview 45 Phút</h3>
+        <p>Tăng tốc luyện đề tổng hợp dưới áp lực thời gian thực, chấm điểm phản biện trade-offs theo chuẩn Big Tech.</p>
+        <ul style="padding-left:1.2rem; margin-bottom:0">
+          <li><strong>Tuần 13 [Core]:</strong> Proximity / Location-based Systems (Uber/Grab — Geohash, Quadtree, cập nhật vị trí tài xế).</li>
+          <li><strong>Tuần 14 [Core]:</strong> High-Concurrency / Payment &amp; Flash Sale (Distributed Lock, Idempotency key, chống Double-spending).</li>
+          <li><strong>Tuần 15 [Hybrid]:</strong> Thiết kế hoàn chỉnh hệ thống <strong>OTA Update / App Store + DroidPulse ở quy mô 100M thiết bị</strong> (delta updates, staged rollout, rollback).</li>
+          <li><strong>Tuần 16 [Exam]:</strong> 2 buổi <strong>Full Mock Interview 45 phút</strong> (1 đề Backend thuần + 1 đề Hybrid Mobile-Backend) chấm theo rubric Big Tech &amp; Checklist phòng thi.</li>
+        </ul>
+      </div>
+    </div>
+
+    <h2>Lộ Trình Tiến Hóa Lab Xuyên Suốt: DroidPulse (<code>./labs/droidpulse/</code>)</h2>
+    <p>
+      Toàn bộ 6 mốc Lab dùng chung 1 repository với <strong>Python (FastAPI) + Docker Compose</strong>. Mỗi tuần chỉ bổ sung thêm 1 service/tính năng vào kiến trúc đang chạy và thực hiện load test kiểm chứng sự khác biệt:
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:16%">Phiên bản Lab</th>
+          <th style="width:20%">Mốc tuần</th>
+          <th>Nâng cấp trực tiếp vào DroidPulse &amp; Bài test kiểm chứng</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Lab v1</strong></td>
+          <td>Tuần 3</td>
+          <td><strong>Nginx Load Balancer + 2 FastAPI instances + Postgres:</strong> Đẩy trạng thái ra ngoài để Stateless, test Round-Robin và tự tay tắt 1 FastAPI container để kiểm tra failover.</td>
+        </tr>
+        <tr>
+          <td><strong>Lab v2</strong></td>
+          <td>Tuần 4</td>
+          <td><strong>Redis Cache cho API Remote Config:</strong> Cài đặt <em>Cache-Aside</em>, chạy script mô phỏng 500 concurrent requests gây <em>Cache Stampede</em> và vá bằng Singleflight / Lock.</td>
+        </tr>
+        <tr>
+          <td><strong>Lab v3</strong></td>
+          <td>Tuần 5</td>
+          <td><strong>Indexing &amp; Query Benchmark:</strong> Nạp dữ liệu Crash Log giả lập lớn vào Postgres, đo trực tiếp độ trễ p95 khi truy vấn có và không có Composite Index.</td>
+        </tr>
+        <tr>
+          <td><strong>Lab v4</strong></td>
+          <td>Tuần 6</td>
+          <td><strong>Postgres Read Replica:</strong> Tách luồng Ghi Crash Log (Primary) và Đọc Dashboard (Replica), quan sát Replication Lag thực tế.</td>
+        </tr>
+        <tr>
+          <td><strong>Lab v5</strong></td>
+          <td>Tuần 8</td>
+          <td><strong>Kafka / Message Queue Buffer:</strong> Tách API nhận Crash Log trả <code>202 Accepted</code> ngay lập tức, đẩy vào Queue để Worker ghi xuống DB theo batch với Idempotency key.</td>
+        </tr>
+        <tr>
+          <td><strong>Lab v6</strong></td>
+          <td>Tuần 9</td>
+          <td><strong>Distributed Rate Limiter (Redis + Lua):</strong> Bảo vệ DroidPulse trước "bão crash" (chặn/giới hạn thiết bị gửi log lặp vô hạn) bằng Token Bucket atomic trên Redis.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>Nhịp Độ Học Hàng Tuần (30–60 Phút/Ngày)</h2>
+    <ul>
+      <li><strong>Thứ 2 &amp; Thứ 3:</strong> Học 1 bài học tương tác (<code>./lessons/000X-*.html</code>) + làm Quiz Retrieval Practice &amp; bài tập <strong>Architecture Debugging</strong>.</li>
+      <li><strong>Thứ 4:</strong> Đọc tài liệu gốc được trích dẫn trong bài (1 mục chọn lọc trong <em>DDIA</em>, <em>System Design Primer</em>, hoặc <em>ByteByteGo</em>).</li>
+      <li><strong>Thứ 5 &amp; Thứ 6:</strong> Nâng cấp trực tiếp mini-lab <strong>DroidPulse</strong> (Python/FastAPI + Docker Compose) và đo kiểm chứng hiệu năng.</li>
+      <li><strong>Cuối tuần (mỗi 2 tuần):</strong> Buổi <strong>Mini-Mock / Architecture Debugging (15 phút)</strong> ngay trong chat — Agent đóng vai Interviewer đưa đề hoặc sơ đồ lỗi để bạn phản biện trực tiếp.</li>
+    </ul>
+
+    <div class="teacher-footer no-print">
+      <strong>Sẵn sàng bắt đầu?</strong> Hãy mở ngay <a href="../lessons/0001-from-single-server-to-scale.html"><strong>Bài 0001: Từ 1 Server đến Scale &amp; Bài tập Architecture Debugging</strong></a>, hoặc nhắn tôi để khởi tạo khung code đầu tiên cho <code>./labs/droidpulse/</code>!
+    </div>
+  </div>
+</body>
+</html>

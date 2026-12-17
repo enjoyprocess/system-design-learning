@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bài 0002: Networking &amp; Client-Server Resilience</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+</head>
+<body>
+  <div class="container">
+    <nav class="topnav no-print">
+      <a class="brand" href="../reference/roadmap.html">System Design Workspace</a>
+      <div class="links">
+        <a href="./0001-from-single-server-to-scale.html">Bài 0001: Từ 1 Server đến Scale</a>
+        <a href="./0002-networking-and-client-resilience.html"><strong>Bài 0002: Networking &amp; Resilience</strong></a>
+        <a href="../reference/roadmap.html">Lộ trình 16 tuần</a>
+        <a href="../reference/glossary.html">Từ điển thuật ngữ (Glossary)</a>
+      </div>
+    </nav>
+
+    <span class="badge">Lesson 0002 · Tuần 2 [Core + Hybrid]</span>
+    <span class="badge android">Kỹ năng mục tiêu: Chọn giao thức mạng &amp; chống Retry Storm</span>
+    <h1>Networking &amp; Client-Server Resilience</h1>
+    <p class="subtitle">
+      Mục tiêu bài học: Chọn đúng giao thức truyền tải cho cả kết nối Mobile ↔ Backend lẫn giao tiếp nội bộ Microservices, và thiết kế cơ chế Timeout, Idempotency, Exponential Backoff + Full Jitter để hệ thống không tự đánh sập chính mình khi mạng lỗi.
+    </p>
+
+    <div class="callout">
+      <div class="callout-title">📚 Nguồn tham khảo chính (Primary High-Trust Sources)</div>
+      <p style="margin-bottom:0">
+        Kiến thức trong bài được đối chiếu từ <a href="https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/" target="_blank" rel="noopener"><em>Timeouts, retries, and backoff with jitter</em> — Marc Brooker (Amazon Builders' Library)</a> và <a href="https://hpbn.co/" target="_blank" rel="noopener"><em>High Performance Browser Networking</em> — Ilya Grigorik</a>. Tra cứu nhanh các khái niệm tại <a href="../reference/glossary.html">Từ điển thuật ngữ (Glossary)</a>.
+      </p>
+    </div>
+
+    <h2>1. Tiến Hóa Giao Thức Cho Mobile &amp; Microservices (HTTP/1.1 → HTTP/3 &amp; gRPC)</h2>
+    <p>
+      Trong hệ thống <strong>DroidPulse</strong>, mỗi request từ thiết bị Android đi qua mạng di động chập chờn trước khi tới cụm backend nội bộ. Việc chọn sai giao thức có thể làm lãng phí pin, tăng độ trễ bắt tay (handshake) hoặc nghẽn cổ chai serialization.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:18%">Giao thức</th>
+          <th style="width:20%">Tầng vận chuyển</th>
+          <th>Điểm mạnh &amp; Hạn chế cốt lõi</th>
+          <th style="width:26%">Khi nào dùng trong phỏng vấn?</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>HTTP/1.1</strong></td>
+          <td>TCP (Text)</td>
+          <td>Đơn giản, hỗ trợ mọi nơi, nhưng 1 kết nối TCP tại một thời điểm chỉ xử lý tuần tự (Head-of-Line blocking ở tầng ứng dụng) và header text lặp lại nặng nề.</td>
+          <td>Legacy APIs hoặc hệ thống nội bộ đơn giản ít request đồng thời.</td>
+        </tr>
+        <tr>
+          <td><strong>HTTP/2</strong></td>
+          <td>TCP (Binary)</td>
+          <td><strong>Multiplexing:</strong> ghép nhiều luồng request/response song song trên 1 kết nối TCP + nén header (HPACK). Tuy nhiên vẫn bị <em>TCP Head-of-Line blocking</em> nếu rớt 1 gói tin ở tầng mạng.</td>
+          <td>Mặc định cho hầu hết Public REST API hiện đại &amp; Web/Mobile traffic.</td>
+        </tr>
+        <tr>
+          <td><strong>HTTP/3 (QUIC)</strong></td>
+          <td>UDP (QUIC + TLS 1.3)</td>
+          <td>Loại bỏ hoàn toàn TCP Head-of-Line blocking giữa các stream độc lập; bắt tay siêu nhanh (0-RTT/1-RTT) và hỗ trợ <strong>Connection Migration</strong>.</td>
+          <td>Mạng di động (4G/5G ↔ Wi-Fi), ứng dụng mobile nhạy cảm độ trễ.</td>
+        </tr>
+        <tr>
+          <td><strong>gRPC</strong></td>
+          <td>HTTP/2 + Protobuf</td>
+          <td>Dữ liệu nhị phân (nhỏ gọn hơn JSON 3–10x), định nghĩa schema chặt chẽ qua file <code>.proto</code>, hỗ trợ streaming hai chiều nhưng trình duyệt web không gọi trực tiếp nếu thiếu proxy.</td>
+          <td>Giao tiếp <strong>Service-to-Service</strong> nội bộ (Microservices) hoặc Mobile ↔ API Gateway hiệu năng cao.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout android-bridge">
+      <div class="callout-title">🤖 Liên Hệ Tư Duy Từ Android System</div>
+      <p style="margin-bottom:0">
+        <strong>1. Binder IPC + AIDL ↔ gRPC + Protobuf:</strong> Khi hai process trên Android nói chuyện qua Binder, bạn không bao giờ chuyển nguyên object bằng chuỗi JSON mà định nghĩa hợp đồng <code>.aidl</code> và đóng gói nhị phân <code>Parcelable</code> để giảm chi phí CPU/RAM. <strong>gRPC + <code>.proto</code></strong> chính là phiên bản chạy qua mạng của Binder + AIDL!<br/>
+        <strong>2. Connection Migration của HTTP/3 (QUIC):</strong> Trên TCP (HTTP/1.1, HTTP/2), một kết nối bị buộc cứng vào cặp <code>(IP nguồn, Port nguồn)</code>. Khi người dùng cầm điện thoại Android bước ra khỏi nhà (chuyển từ Wi-Fi sang 5G), IP đổi → kết nối TCP cũ đứt ngay lập tức và phải bắt tay lại từ đầu. <strong>QUIC</strong> gắn cho mỗi kết nối một <em>Connection ID</em> độc lập với IP, giúp phiên truyền tải giữ nguyên mạch khi đổi mạng!
+      </p>
+    </div>
+
+    <h2>2. Chọn Giao Thức Real-Time: Short Polling, Long Polling, SSE hay WebSocket?</h2>
+    <p>
+      Khi thiết kế tính năng cập nhật tức thì (như <em>Live Crash Dashboard</em> trên web kỹ sư, <em>Chat</em>, hoặc <em>Đẩy lệnh cấu hình</em> xuống thiết bị), hãy dùng bảng quyết định dưới đây trong Bước 2 (High-Level Design):
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:18%">Cơ chế</th>
+          <th style="width:16%">Hướng dữ liệu</th>
+          <th>Cơ chế &amp; Đánh đổi (Pin / Tài nguyên)</th>
+          <th style="width:28%">Ứng dụng chuẩn trong DroidPulse &amp; Phỏng vấn</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Short Polling</strong></td>
+          <td>Client kéo định kỳ</td>
+          <td>Client cứ N giây gửi HTTP request hỏi <em>"Có gì mới chưa?"</em>. Đa phần trả về rỗng → tốn băng thông, hao pin mobile (đánh thức radio 4G/5G liên tục).</td>
+          <td>Chỉ dùng cho tác vụ nền tần suất rất thấp hoặc hệ thống cực nhỏ.</td>
+        </tr>
+        <tr>
+          <td><strong>Long Polling</strong></td>
+          <td>Server giữ request chờ</td>
+          <td>Server giữ kết nối HTTP mở cho tới khi có dữ liệu mới hoặc timeout rồi mới trả về, sau đó client mở lại ngay. Giảm request rỗng nhưng tốn chi phí tạo lại HTTP khi tải cao.</td>
+          <td>Phương án dự phòng (fallback) khi môi trường mạng chặn WebSocket.</td>
+        </tr>
+        <tr>
+          <td><strong>SSE (Server-Sent Events)</strong></td>
+          <td><strong>1 chiều</strong> (Server → Client)</td>
+          <td>Chạy trên HTTP thuần, server đẩy stream sự kiện liên tục về client, trình duyệt tự động reconnect. Nhẹ hơn WebSocket khi không cần client gửi ngược dữ liệu liên tục.</td>
+          <td><strong>Live Crash Dashboard</strong> của DroidPulse, Stock ticker, AI token streaming.</td>
+        </tr>
+        <tr>
+          <td><strong>WebSocket</strong></td>
+          <td><strong>2 chiều</strong> (Full-duplex)</td>
+          <td>Nâng cấp từ HTTP lên kênh TCP bền vững 2 chiều, độ trễ cực thấp. Tuy nhiên server phải giữ trạng thái hàng triệu socket mở (stateful) và rất tốn pin nếu giữ ngầm trên mobile.</td>
+          <td>Chat realtime, Game multiplayer, Cộng tác tài liệu. <em>(Lưu ý Android: khi app vào background/Doze, đóng WebSocket và dùng <strong>FCM/APNs</strong> để đánh thức!)</em></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Chống Sập Dây Chuyền Khi Mạng Lỗi (Timeouts, Retries, Backoff + Jitter &amp; Idempotency)</h2>
+    <p>
+      Trong hệ thống phân tán, lỗi mạng thoáng qua là chuyện xảy ra hàng ngày. Theo bài viết kinh điển của <em>Marc Brooker (AWS)</em>, nếu client xử lý lỗi ngây thơ, chính cơ chế "tự sửa lỗi" của client sẽ biến một sự cố nhỏ thành thảm họa sập toàn hệ thống (<strong>Retry Storm / Death Spiral</strong>):
+    </p>
+    <ol>
+      <li><strong>Luôn đặt Timeout có giới hạn (Bounded Timeouts):</strong> Không bao giờ chờ vô thời hạn. Trên Android bạn có cơ chế <strong>Watchdog / ANR 5 giây</strong> để cắt tiến trình treo; ở Backend cũng vậy — hãy đặt timeout dựa trên phân vị độ trễ <code>p99.9</code> của service đích (ví dụ 200ms–500ms) để tránh cạn kiệt thread pool.</li>
+      <li><strong>Bắt buộc có <a href="../reference/glossary.html#idempotency">Idempotency Key</a> trước khi Retry:</strong> Nếu Android client gửi <code>POST /v1/crashes</code> bị timeout ngay lúc server vừa ghi xong nhưng gói phản hồi <code>200 OK</code> bị rớt giữa đường, client retry lần 2 sẽ tạo ra <strong>2 bản ghi crash trùng lặp</strong>. Giải pháp: client sinh sẵn một UUID <code>event_id</code> (Idempotency Key) gắn vào header/payload để server loại trùng (deduplicate).</li>
+      <li><strong>Dùng <a href="../reference/glossary.html#backoff-jitter">Exponential Backoff + Full Jitter</a>:</strong> Nếu 50,000 máy Android cùng bị lỗi <code>503</code> ở giây thứ 0 và tất cả đều chờ đúng 2s (Fixed Retry) hoặc chờ theo lũy thừa cứng <code>1s → 2s → 4s</code> (Exponential không có Jitter), chúng sẽ <strong>đồng bộ hóa</strong> và đập sập server thêm nhiều lần nữa (<em>Thundering Herd</em>). Hãy thêm yếu tố ngẫu nhiên (Full Jitter):<br/>
+        <code>sleep = random(0, min(cap, base * 2^attempt))</code></li>
+      <li><strong>Giới hạn bằng Retry Budget:</strong> Ở tầng gọi dịch vụ (service-to-service), giới hạn tổng lượng retry không vượt quá ~10% tổng lưu lượng bình thường để tránh khuếch đại tải (retry amplification) khi hệ thống đích đang quá tải thật sự.</li>
+    </ol>
+
+    <div class="simulator">
+      <h3>⚡ Trình Mô Phỏng: Retry Storm vs Exponential Backoff + Full Jitter</h3>
+      <p style="font-size:0.93rem; color:var(--text-muted)">
+        Giả lập sự cố tại <code>t = 0s</code> làm đồng loạt các thiết bị Android gặp lỗi <code>503 Service Unavailable</code>. Chọn chiến lược thử lại của client và bấm <strong>Chạy mô phỏng 20 giây</strong> để quan sát lượng request dội ngược vào DroidPulse (ngưỡng chịu tải an toàn của cụm là <strong>150 req/s</strong>):
+      </p>
+
+      <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:1rem; margin:1rem 0; align-items:end;">
+        <div>
+          <label for="strategySelect" style="font-weight:600; font-size:0.9rem; display:block; margin-bottom:0.4rem;">Chiến lược Retry trên Android:</label>
+          <select id="strategySelect" style="width:100%; padding:0.55rem 0.7rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-family:var(--font-sans); font-size:0.92rem;">
+            <option value="fixed">1. Fixed Retry (Mỗi 2 giây)</option>
+            <option value="exp">2. Exponential Backoff (Không Jitter)</option>
+            <option value="jitter" selected>3. Exponential Backoff + Full Jitter</option>
+          </select>
+        </div>
+        <div>
+          <label for="deviceCountInput" style="font-weight:600; font-size:0.9rem;">Số thiết bị lỗi cùng lúc: <span id="deviceCountLabel">500</span></label>
+          <input id="deviceCountInput" type="range" min="100" max="1000" step="50" value="500" style="width:100%; margin-top:0.55rem;" />
+        </div>
+        <div>
+          <button id="runSimBtn" type="button" style="width:100%; padding:0.6rem 1rem; border-radius:6px; border:1px solid var(--accent); background:var(--accent-soft); color:var(--accent); font-family:var(--font-sans); font-weight:700; font-size:0.92rem; cursor:pointer;">
+            Chạy mô phỏng 20 giây
+          </button>
+        </div>
+      </div>
+
+      <div id="simChart" style="display:flex; align-items:flex-end; gap:4px; height:170px; padding:1rem 0.75rem 0.5rem; background:var(--surface-alt); border:1px solid var(--border); border-radius:8px; margin-bottom:1rem;"></div>
+
+      <div style="display:flex; flex-wrap:wrap; gap:1.5rem; justify-content:space-between; align-items:center; background:var(--surface-alt); padding:0.9rem 1.2rem; border-radius:8px;">
+        <div>
+          <div style="font-size:0.82rem; color:var(--text-muted)">PEAK SPIKE DỘI LẠI</div>
+          <div id="peakSpikeOut" style="font-size:1.25rem; font-weight:700; color:var(--accent)">— req/s</div>
+        </div>
+        <div>
+          <div style="font-size:0.82rem; color:var(--text-muted)">NGƯỠNG CHỊU TẢI CỤM</div>
+          <div style="font-size:1.25rem; font-weight:700; color:var(--text)">150 req/s</div>
+        </div>
+        <div style="flex:1; min-width:220px;">
+          <div style="font-size:0.82rem; color:var(--text-muted)">Trạng thái DroidPulse:</div>
+          <div id="simStatusOut" style="font-size:0.98rem; font-weight:700;">—</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="quiz-section">
+      <h2>4. Kiểm Tra Trí Nhớ Dài Hạn (Retrieval Practice)</h2>
+      <p>
+        Trả lời nhanh 3 câu hỏi sau để khóa chặt kiến thức trước khi làm bài Mini-Mock #1:
+      </p>
+
+      <!-- Quiz 1: All options have exactly 8 words -->
+      <div class="quiz-card" data-correct="2" data-explanation="Nếu chỉ dùng Exponential Backoff mà không có Jitter (ngẫu nhiên), tất cả các thiết bị gặp lỗi cùng lúc sẽ cùng thức dậy ở các mốc 1s, 2s, 4s, 8s và tạo thành các đợt sóng Thundering Herd đánh sập server lặp đi lặp lại.">
+        <div class="quiz-question">
+          Câu 1: Tại sao khi thiết kế cơ chế thử lại (Retry) cho hàng triệu thiết bị di động, việc dùng Exponential Backoff thuần túy (không có Jitter) vẫn có thể gây sập hệ thống?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Máy khách gửi sai định dạng gói tin</button>
+          <button class="quiz-option">Bộ đệm sẽ xóa sạch dữ liệu cũ</button>
+          <button class="quiz-option">Hàng loạt máy vẫn đánh sập cùng lúc</button>
+          <button class="quiz-option">Giao thức tự hạ xuống kết nối chậm</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <!-- Quiz 2: All options have exactly 7 words -->
+      <div class="quiz-card" data-correct="0" data-explanation="Dashboard chỉ cần nhận luồng sự kiện 1 chiều từ server xuống trình duyệt. SSE chạy trên HTTP chuẩn, nhẹ hơn WebSocket và tự động kết nối lại khi rớt mạng.">
+        <div class="quiz-question">
+          Câu 2: Để cập nhật số liệu Crash Dashboard theo thời gian thực một chiều từ Backend lên trình duyệt kỹ sư, lựa chọn nào tối ưu nhất?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Dùng Server-Sent Events đẩy tin một chiều</button>
+          <button class="quiz-option">Dùng Short Polling hỏi lặp mỗi giây</button>
+          <button class="quiz-option">Dùng WebRTC truyền trực tiếp ngang hàng</button>
+          <button class="quiz-option">Dùng FTP tải lại tệp định kỳ</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <!-- Quiz 3: All options have exactly 7 words -->
+      <div class="quiz-card" data-correct="3" data-explanation="Khi client bị timeout và retry một yêu cầu POST không an toàn, server cần dựa vào Idempotency Key (ví dụ event_id duy nhất do client tạo) để nhận biết yêu cầu đã được xử lý và tránh ghi trùng dữ liệu.">
+        <div class="quiz-question">
+          Câu 3: Để đảm bảo Android client thử lại lệnh <code>POST /v1/crashes</code> sau khi bị timeout không tạo ra bản ghi trùng lặp trên Database, cần áp dụng cơ chế nào?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Chuyển toàn bộ yêu cầu sang UDP</button>
+          <button class="quiz-option">Tăng thời gian chờ lên năm phút</button>
+          <button class="quiz-option">Tắt hoàn toàn cơ chế thử lại</button>
+          <button class="quiz-option">Gắn khóa định danh duy nhất Idempotency</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+    </div>
+
+    <h2>5. 🎯 Mini-Mock #1 / Architecture Debugging (15 Phút)</h2>
+    <div class="callout warning">
+      <div class="callout-title">🕵️ Đề bài phản biện kiến trúc Hybrid (DroidPulse)</div>
+      <p>
+        DroidPulse vừa mở thêm tính năng <strong>Live Crash Dashboard</strong> (cập nhật realtime lên trình duyệt kỹ sư) và muốn đẩy lệnh thu thập log tức thì xuống <strong>2 triệu thiết bị Android</strong>. Một kỹ sư Junior đề xuất 3 quyết định sau:
+      </p>
+      <ol>
+        <li><strong>(a)</strong> Cho toàn bộ 2 triệu app Android giữ kết nối <strong>WebSocket</strong> mở liên tục 24/7 (kể cả khi tắt màn hình / chạy nền) để sẵn sàng nhận lệnh từ server.</li>
+        <li><strong>(b)</strong> Khi gửi <code>POST /v1/crashes</code> gặp lỗi <code>503</code>, Android client dùng vòng lặp <code>while</code> thử lại ngay sau đúng <strong>1 giây</strong>, tối đa 10 lần.</li>
+        <li><strong>(c)</strong> Các microservices nội bộ phía sau API Gateway giao tiếp với nhau 20 lần cho mỗi request bằng <strong>REST JSON không nén</strong> qua HTTP/1.1.</li>
+      </ol>
+      <p style="margin-bottom:0">
+        <strong>Nhiệm vụ của bạn (trả lời trong chat):</strong> Hãy chỉ ra <strong>lỗ hổng &amp; hệ quả</strong> của cả 3 đề xuất (a), (b), (c) và đưa ra phương án thay thế chuẩn xác (kèm lý do trade-offs)!
+      </p>
+    </div>
+
+    <div class="teacher-footer">
+      <strong>👨‍🏫 Nhắc nhở từ Giáo viên (Agent):</strong><br/>
+      Sau khi chạy thử trình mô phỏng Retry Storm và làm 3 câu Quiz ở trên, hãy quay lại cửa sổ chat gửi mình câu trả lời cho <strong>Mini-Mock #1 (3 ý a, b, c)</strong> nhé. Nếu có bất kỳ phần nào về QUIC, gRPC hay Retry Budget còn mờ, cứ hỏi ngay để mình giải thích sâu thêm!
+    </div>
+  </div>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    const strategySelect = document.getElementById('strategySelect');
+    const deviceCountInput = document.getElementById('deviceCountInput');
+    const deviceCountLabel = document.getElementById('deviceCountLabel');
+    const runSimBtn = document.getElementById('runSimBtn');
+    const simChart = document.getElementById('simChart');
+    const peakSpikeOut = document.getElementById('peakSpikeOut');
+    const simStatusOut = document.getElementById('simStatusOut');
+
+    function runSimulation() {
+      const strategy = strategySelect.value;
+      const devices = parseInt(deviceCountInput.value, 10);
+      deviceCountLabel.textContent = devices.toLocaleString('en-US');
+
+      const totalSeconds = 20;
+      const buckets = new Array(totalSeconds).fill(0);
+      const base = 1;
+      const cap = 16;
+
+      for (let d = 0; d < devices; d++) {
+        if (strategy === 'fixed') {
+          // Fixed retry every 2s for up to 4 attempts
+          for (let attempt = 1; attempt <= 4; attempt++) {
+            const t = attempt * 2;
+            if (t < totalSeconds) buckets[t] += 1;
+          }
+        } else if (strategy === 'exp') {
+          // Pure exponential backoff: 1s, 3s, 7s, 15s (cumulative)
+          let t = 0;
+          for (let attempt = 0; attempt < 4; attempt++) {
+            t += Math.min(cap, base * Math.pow(2, attempt));
+            if (t < totalSeconds) buckets[t] += 1;
+          }
+        } else {
+          // Exponential backoff + Full Jitter
+          let t = 0;
+          for (let attempt = 0; attempt < 4; attempt++) {
+            const windowMax = Math.min(cap, base * Math.pow(2, attempt));
+            const wait = Math.max(1, Math.round(Math.random() * windowMax));
+            t += wait;
+            if (t < totalSeconds) buckets[t] += 1;
+          }
+        }
+      }
+
+      const maxBucket = Math.max(...buckets, 150);
+      const peak = Math.max(...buckets);
+
+      simChart.innerHTML = '';
+      buckets.forEach((val, idx) => {
+        const col = document.createElement('div');
+        col.style.flex = '1';
+        col.style.display = 'flex';
+        col.style.flexDirection = 'column';
+        col.style.alignItems = 'center';
+        col.style.justifyContent = 'flex-end';
+        col.style.height = '100%';
+
+        const bar = document.createElement('div');
+        const heightPct = Math.round((val / maxBucket) * 100);
+        bar.style.width = '100%';
+        bar.style.height = Math.max(heightPct, val > 0 ? 4 : 1) + '%';
+        bar.style.borderRadius = '3px 3px 0 0';
+        bar.style.transition = 'height 0.25s ease';
+        bar.title = `Giây ${idx}s: ${val} req/s`;
+
+        if (val > 150) {
+          bar.style.background = 'var(--danger)';
+        } else if (val > 100) {
+          bar.style.background = 'var(--warning)';
+        } else {
+          bar.style.background = 'var(--android)';
+        }
+
+        const label = document.createElement('div');
+        label.textContent = idx;
+        label.style.fontSize = '0.68rem';
+        label.style.color = 'var(--text-muted)';
+        label.style.marginTop = '4px';
+
+        col.appendChild(bar);
+        col.appendChild(label);
+        simChart.appendChild(col);
+      });
+
+      peakSpikeOut.textContent = peak.toLocaleString('en-US') + ' req/s';
+      if (peak > 150) {
+        peakSpikeOut.style.color = 'var(--danger)';
+        simStatusOut.style.color = 'var(--danger)';
+        simStatusOut.textContent = 'SẬP LẠI (Retry Storm vượt ngưỡng 150 req/s!)';
+      } else {
+        peakSpikeOut.style.color = 'var(--success)';
+        simStatusOut.style.color = 'var(--success)';
+        simStatusOut.textContent = 'PHỤC HỒI AN TOÀN (Tải được dàn đều mượt mà)';
+      }
+    }
+
+    strategySelect.addEventListener('change', runSimulation);
+    deviceCountInput.addEventListener('input', runSimulation);
+    runSimBtn.addEventListener('click', runSimulation);
+    runSimulation();
+  </script>
+</body>
+</html>
