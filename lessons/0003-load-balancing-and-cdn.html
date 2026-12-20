@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bài 0003: Load Balancing (L4 vs L7) &amp; CDN</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+</head>
+<body>
+  <div class="container">
+    <nav class="topnav no-print">
+      <a class="brand" href="../reference/roadmap.html">System Design Workspace</a>
+      <div class="links">
+        <a href="./0001-from-single-server-to-scale.html">Bài 0001: Scale</a>
+        <a href="./0002-networking-and-client-resilience.html">Bài 0002: Networking</a>
+        <a href="./0003-load-balancing-and-cdn.html"><strong>Bài 0003: LB &amp; CDN</strong></a>
+        <a href="../reference/roadmap.html">Lộ trình 16 tuần</a>
+        <a href="../reference/glossary.html">Glossary</a>
+      </div>
+    </nav>
+
+    <span class="badge">Lesson 0003 · Tuần 3 [Core + Hands-On Lab v1]</span>
+    <span class="badge android">Kỹ năng mục tiêu: Load Balancing L4/L7, Failover &amp; CDN</span>
+    <h1>Load Balancing (L4 vs L7) &amp; CDN</h1>
+    <p class="subtitle">
+      Mục tiêu bài học: Phân biệt rạch ròi Layer 4 và Layer 7 Load Balancer, chọn đúng thuật toán điều phối (và tránh bẫy <em>IP Hash</em> với mạng di động), hiểu mô hình <em>Pull vs Push CDN</em> cho ứng dụng Android/OTA, và tự tay chạy thử <strong>DroidPulse Lab v1</strong>.
+    </p>
+
+    <div class="callout">
+      <div class="callout-title">📚 Nguồn tham khảo chính (Primary High-Trust Sources)</div>
+      <p style="margin-bottom:0">
+        Kiến thức trong bài được đối chiếu từ <a href="https://github.com/donnemartin/system-design-primer#load-balancer" target="_blank" rel="noopener"><em>The System Design Primer</em> (Load Balancer &amp; CDN)</a> và <a href="https://www.cloudflare.com/learning/performance/what-is-http2/" target="_blank" rel="noopener">Cloudflare Learning Center</a> (<a href="https://developers.cloudflare.com/load-balancing/" target="_blank" rel="noopener">L4 vs L7 Load Balancing &amp; Pull/Push CDN</a>). Tra cứu nhanh thuật ngữ tại <a href="../reference/glossary.html">Glossary</a>.
+      </p>
+    </div>
+
+    <h2>1. Load Balancing: Layer 4 vs Layer 7, Thuật Toán &amp; Health Checks</h2>
+    <p>
+      Khi bạn đã tách tầng Web thành nhiều instance stateless (như <code>api-1</code>, <code>api-2</code>), cần một <a href="../reference/glossary.html#l4-vs-l7">Load Balancer (LB)</a> đứng trước để chia tải và tự động loại bỏ node lỗi khỏi cụm.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:20%">Tiêu chí</th>
+          <th style="width:38%">Layer 4 (Transport Layer)</th>
+          <th style="width:42%">Layer 7 (Application Layer)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Thông tin đọc được</strong></td>
+          <td>Chỉ đọc <code>IP nguồn/đích</code> và <code>TCP/UDP Port</code>. Không giải mã nội dung HTTP.</td>
+          <td>Đọc đầy đủ <code>URL/Path</code>, <code>HTTP Headers</code>, <code>Cookies</code>, <code>Method (GET/POST)</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Cách hoạt động</strong></td>
+          <td>Chuyển tiếp gói tin trực tiếp ở tốc độ rất cao (thông lượng lớn, ít tốn CPU).</td>
+          <td>Đóng vai trò reverse proxy: kết thúc TLS (TLS Termination), đọc request rồi mở kết nối riêng tới backend.</td>
+        </tr>
+        <tr>
+          <td><strong>Ứng dụng chuẩn</strong></td>
+          <td>Raw TCP/UDP, Game server, VoIP, database proxy, gRPC stream tốc độ cực cao (ví dụ: <em>AWS NLB</em>).</td>
+          <td>Định tuyến theo đường dẫn (<code>/v1/crashes</code> → Ingestion cluster, <code>/v1/config</code> → Config cluster), Rate Limit, WAF (ví dụ: <em>Nginx, Envoy, AWS ALB</em>).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout android-bridge">
+      <div class="callout-title">🤖 Liên Hệ Tư Duy Từ Android System</div>
+      <p style="margin-bottom:0">
+        <strong>Layer 7 LB giống Intent Resolver / PackageManager</strong> trên Android: nó mở "phong bì" xem <code>action</code>, <code>data URI</code>, <code>MIME type</code> để chuyển đúng component xử lý. Trong khi đó, <strong>Layer 4 LB</strong> chỉ nhìn "địa chỉ IP và cổng" để đẩy thẳng gói tin đi, không quan tâm nội dung bên trong.<br/>
+        <strong>Lưu ý mạng di động (Carrier-Grade NAT):</strong> Trên 4G/5G, <em>hàng chục nghìn điện thoại Android</em> của cùng một nhà mạng thường dùng chung <strong>1 địa chỉ IP public</strong>. Nếu bạn dùng thuật toán <strong>IP Hash</strong> để chia tải, toàn bộ thuê bao nhà mạng đó sẽ dồn vào đúng 1 backend server gây lệch tải nghiêm trọng!
+      </p>
+    </div>
+
+    <h3>Bốn thuật toán chia tải phổ biến (<a href="../reference/glossary.html#lb-algorithms">LB Algorithms</a>)</h3>
+    <ul>
+      <li><strong>Round Robin:</strong> Chia lần lượt 1 → 2 → 3 → 1. Phù hợp khi các server có cấu hình đồng nhất và request nặng gần như nhau (mặc định trong <em>DroidPulse Lab v1</em>).</li>
+      <li><strong>Weighted Round Robin:</strong> Gán trọng số cao hơn cho server mạnh hơn (ví dụ server 16 vCPU nhận gấp đôi tải server 8 vCPU).</li>
+      <li><strong>Least Connections:</strong> Đẩy request mới vào server đang giữ <em>ít kết nối mở nhất</em>. Cực tốt khi thời gian xử lý mỗi request chênh lệch lớn (upload file, query nặng, SSE/WebSocket).</li>
+      <li><strong>IP Hash:</strong> Băm IP client để luôn dính vào 1 server (sticky session). <em>Tránh dùng khi backend đã stateless hoặc có nhiều user sau NAT di động.</em></li>
+    </ul>
+    <p>
+      <strong>Loại bỏ SPOF của chính Load Balancer:</strong> Một LB đơn lẻ cũng là SPOF! Trong thực tế production, ta chạy cụm LB theo cặp <strong>Active-Passive</strong> (có heartbeat/failover tự động qua Floating IP) hoặc <strong>Active-Active</strong> kết hợp DNS/Anycast. Đồng thời bật <strong>Health Checks</strong> (Active: LB chủ động gọi <code>GET /health</code> định kỳ; Passive: đánh dấu node lỗi tạm thời nếu request thật fail liên tiếp như cấu hình <code>max_fails=2 fail_timeout=5s</code> trong Nginx của Lab v1).
+    </p>
+
+    <h2>2. CDN (Content Delivery Network): Pull vs Push</h2>
+    <p>
+      CDN đặt các máy chủ biên (<em>Edge PoPs</em>) sát vị trí địa lý của người dùng, giúp giảm độ trễ từ ~150 ms (xuyên lục địa) xuống ~10–25 ms và gánh tới 90%+ tải tĩnh cho server gốc (<a href="../reference/glossary.html#cdn-push-pull">CDN Push vs Pull</a>).
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:18%">Mô hình</th>
+          <th>Cơ chế hoạt động</th>
+          <th>Đánh đổi (Trade-offs)</th>
+          <th style="width:28%">Dùng cho DroidPulse / Android</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Pull CDN (Origin-Pull)</strong></td>
+          <td>Edge chưa có file thì tự kéo từ Origin server về lưu tạm theo <code>Cache-Control / TTL</code>. Request sau phục vụ ngay từ Edge.</td>
+          <td>Dễ vận hành, tự động hóa cao; nhược điểm là request đầu tiên sau khi hết TTL bị <em>cache miss</em>.</td>
+          <td>Ảnh tĩnh, JS/CSS Dashboard, <strong>Remote Config</strong> dạng versioned (<code>/config/v42.json</code>).</td>
+        </tr>
+        <tr>
+          <td><strong>Push CDN</strong></td>
+          <td>CI/CD chủ động đẩy (upload) toàn bộ file lên CDN/Object Storage trước khi phát hành cho user.</td>
+          <td>Không bao giờ bị bão <em>cache miss</em> dội vào Origin khi vừa release; nhưng tốn công quản lý đồng bộ và xóa file cũ.</td>
+          <td>Phát hành bản cập nhật <strong>APK / OTA Delta Update</strong> nặng hàng trăm MB tới 50 triệu máy Android.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Trình Mô Phỏng Tương Tác: Load Balancer &amp; Live Failover</h2>
+    <div class="simulator">
+      <h3>⚖️ Mô Phỏng Chia Tải &amp; Tắt Nóng Node</h3>
+      <p style="font-size:0.93rem; color:var(--text-muted)">
+        Chọn thuật toán, thử bấm <strong>tắt nóng (DOWN)</strong> 1 node bất kỳ rồi bấm <strong>Gửi 12 Requests</strong> để quan sát cách LB tự động tránh node lỗi (failover). Trong chế độ <em>Least Connections</em>, <code>api-1</code> giả lập đang xử lý chậm (giữ kết nối lâu hơn).
+      </p>
+
+      <div style="display:flex; flex-wrap:wrap; gap:0.75rem; align-items:center; margin-bottom:1.1rem;">
+        <select id="lbAlgo" style="padding:0.55rem 0.75rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-family:var(--font-sans); font-size:0.92rem;">
+          <option value="rr">Round Robin</option>
+          <option value="lc">Least Connections</option>
+          <option value="rand">Random</option>
+        </select>
+        <button id="sendOneBtn" type="button" style="padding:0.55rem 0.9rem; border-radius:6px; border:1px solid var(--accent); background:var(--accent-soft); color:var(--accent); font-weight:700; cursor:pointer;">Gửi 1 Request</button>
+        <button id="sendTwelveBtn" type="button" style="padding:0.55rem 0.9rem; border-radius:6px; border:1px solid var(--android); background:var(--android-soft); color:var(--android); font-weight:700; cursor:pointer;">Gửi 12 Requests</button>
+        <button id="resetLbBtn" type="button" style="padding:0.55rem 0.9rem; border-radius:6px; border:1px solid var(--border); background:var(--surface-alt); color:var(--text); font-weight:600; cursor:pointer;">Reset</button>
+      </div>
+
+      <div id="nodeGrid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:1rem; margin-bottom:1rem;"></div>
+
+      <div id="lbLog" style="background:var(--surface-alt); border:1px solid var(--border); border-radius:6px; padding:0.7rem 1rem; font-family:var(--font-mono); font-size:0.84rem; color:var(--text-muted); min-height:2.4rem;">
+        Sẵn sàng. Hãy bấm gửi request để quan sát Load Balancer điều phối!
+      </div>
+    </div>
+
+    <div class="quiz-section">
+      <h2>4. Kiểm Tra Trí Nhớ Dài Hạn (Retrieval Practice)</h2>
+
+      <!-- Quiz 1: All options have exactly 8 words -->
+      <div class="quiz-card" data-correct="1" data-explanation="Layer 7 Load Balancer hoạt động ở tầng ứng dụng (HTTP/HTTPS), đọc được URL path, header, cookie nên có thể định tuyến /v1/crashes và /v1/config tới hai cụm backend khác nhau.">
+        <div class="quiz-question">
+          Câu 1: Để định tuyến <code>/v1/crashes</code> sang cụm ghi dữ liệu và <code>/v1/config</code> sang cụm đọc cấu hình, cần dùng điểm khác biệt cốt lõi nào giữa Layer 4 và Layer 7 Load Balancer?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Tầng bốn chỉ đọc địa chỉ mạng gốc</button>
+          <button class="quiz-option">Tầng bảy đọc được đường dẫn và header</button>
+          <button class="quiz-option">Tầng ba chỉ định tuyến theo gói tin</button>
+          <button class="quiz-option">Tầng hai chỉ chuyển tiếp khung dữ liệu</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <!-- Quiz 2: All options have exactly 7 words -->
+      <div class="quiz-card" data-correct="3" data-explanation="Trên mạng di động 4G/5G (Carrier-Grade NAT), hàng chục nghìn thiết bị thường dùng chung 1 địa chỉ IP public. IP Hash sẽ đẩy toàn bộ nhóm thuê bao đó vào cùng một backend server gây lệch tải (hot node).">
+        <div class="quiz-question">
+          Câu 2: Rủi ro lớn nhất khi dùng thuật toán <em>IP Hash</em> để chia tải cho hàng triệu thiết bị Android chạy mạng 4G/5G qua Carrier-Grade NAT là gì?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Kết nối mạng bị mất mã hóa</button>
+          <button class="quiz-option">Cơ sở dữ liệu tự xóa bảng</button>
+          <button class="quiz-option">Máy chủ tự động giảm dung lượng</button>
+          <button class="quiz-option">Lưu lượng dồn lệch vào một máy</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <!-- Quiz 3: All options have exactly 7 words -->
+      <div class="quiz-card" data-correct="0" data-explanation="Với các bản cập nhật APK/OTA nặng phát hành đồng loạt cho hàng triệu thiết bị, mô hình Push CDN giúp chủ động đẩy file lên Edge trước, tránh bão cache miss đánh sập server gốc.">
+        <div class="quiz-question">
+          Câu 3: Khi phát hành bản cập nhật Android OTA nặng 300 MB đồng loạt tới 20 triệu thiết bị, ưu điểm chính của <em>Push CDN</em> so với <em>Pull CDN</em> là gì?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Chủ động đẩy tệp lên biên trước</button>
+          <button class="quiz-option">Để máy chủ gốc tự phục vụ</button>
+          <button class="quiz-option">Tắt bộ nhớ đệm trên toàn hệ</button>
+          <button class="quiz-option">Chuyển toàn bộ lưu lượng sang SQL</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+    </div>
+
+    <h2>5. 🛠️ Hands-On Lab v1: DroidPulse (Nginx LB + 2 FastAPI + PostgreSQL)</h2>
+    <p>
+      Bộ khung Lab v1 đầu tiên của dự án xương sống <strong>DroidPulse</strong> đã được tạo sẵn tại <code>./labs/droidpulse/</code> (chi tiết hướng dẫn xem trong <a href="../labs/droidpulse/README.md">README.md</a>). Hãy mở terminal PowerShell và thực hiện lần lượt:
+    </p>
+    <pre><code>cd d:\system_design_learning\labs\droidpulse
+
+# 1. Khởi chạy PostgreSQL, 2 Stateless FastAPI instances (api-1, api-2) và Nginx L7 LB
+docker compose up -d --build
+
+# 2. Chạy script kiểm chứng Round Robin (10 GET /v1/config) &amp; Idempotency (2 POST /v1/crashes trùng event_id)
+python test_lab_v1.py
+
+# 3. Tắt nóng node api-1 để chứng kiến zero-downtime failover
+docker compose stop api-1
+python test_lab_v1.py
+
+# 4. Bật lại api-1 (hoặc tắt toàn bộ khi học xong bằng: docker compose down)
+docker compose start api-1</code></pre>
+
+    <div class="teacher-footer">
+      <strong>👨‍🏫 Nhắc nhở từ Giáo viên (Agent):</strong><br/>
+      Chạy thử <strong>Lab v1</strong> xong (hoặc gặp lỗi khi chạy Docker), hãy nhắn kết quả output vào cửa sổ chat kèm 2 câu hỏi nhanh sau:
+      <ol style="margin:0.5rem 0 0; padding-left:1.3rem;">
+        <li>Khi bạn <code>docker compose stop api-1</code>, request đầu tiên có bị chậm hơn bình thường 1–2 giây không? Vì sao (gợi ý: xem <code>proxy_connect_timeout</code> và <code>max_fails</code> trong <code>nginx/nginx.conf</code>)?</li>
+        <li>Lúc này tầng Web (<code>api-1</code>, <code>api-2</code>) đã hết SPOF, nhưng còn <strong>2 SPOF nào khác</strong> đang tồn tại trong kiến trúc DroidPulse Lab v1?</li>
+      </ol>
+    </div>
+  </div>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    const nodes = [
+      { id: 'api-1', healthy: true, served: 0, active: 4 },
+      { id: 'api-2', healthy: true, served: 0, active: 1 },
+      { id: 'api-3', healthy: true, served: 0, active: 1 }
+    ];
+    let rrIndex = 0;
+
+    const lbAlgo = document.getElementById('lbAlgo');
+    const nodeGrid = document.getElementById('nodeGrid');
+    const lbLog = document.getElementById('lbLog');
+
+    function renderNodes() {
+      nodeGrid.innerHTML = '';
+      nodes.forEach((node, idx) => {
+        const card = document.createElement('div');
+        card.style.background = 'var(--surface-alt)';
+        card.style.border = node.healthy ? '1px solid var(--android)' : '1px solid var(--danger)';
+        card.style.borderRadius = '8px';
+        card.style.padding = '1rem';
+
+        const statusColor = node.healthy ? 'var(--success)' : 'var(--danger)';
+        const statusText = node.healthy ? 'HEALTHY' : 'DOWN';
+
+        card.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+            <strong style="font-size:1.05rem;">${node.id}</strong>
+            <span style="font-size:0.75rem; font-weight:700; color:${statusColor};">${statusText}</span>
+          </div>
+          <div style="font-size:0.88rem; color:var(--text-muted); margin-bottom:0.35rem;">
+            Đã xử lý: <strong style="color:var(--text);">${node.served}</strong> requests
+          </div>
+          <div style="font-size:0.88rem; color:var(--text-muted); margin-bottom:0.75rem;">
+            Active conns: <strong style="color:var(--accent);">${node.healthy ? node.active : 0}</strong>
+          </div>
+          <button data-idx="${idx}" type="button" style="width:100%; padding:0.45rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-weight:600; cursor:pointer;">
+            ${node.healthy ? 'Tắt nóng (Simulate Crash)' : 'Khởi động lại (Recover)'}
+          </button>
+        `;
+        card.querySelector('button').addEventListener('click', () => {
+          node.healthy = !node.healthy;
+          lbLog.textContent = `${node.id} đã chuyển sang trạng thái ${node.healthy ? 'HEALTHY' : 'DOWN'}.`;
+          renderNodes();
+        });
+        nodeGrid.appendChild(card);
+      });
+    }
+
+    function dispatchOne() {
+      const healthyNodes = nodes.filter(n => n.healthy);
+      if (healthyNodes.length === 0) {
+        lbLog.style.color = 'var(--danger)';
+        lbLog.textContent = 'HTTP 502 Bad Gateway — Toàn bộ backend nodes đều đã DOWN!';
+        return;
+      }
+
+      const algo = lbAlgo.value;
+      let chosen;
+      if (algo === 'rr') {
+        chosen = healthyNodes[rrIndex % healthyNodes.length];
+        rrIndex += 1;
+      } else if (algo === 'lc') {
+        chosen = healthyNodes.reduce((min, cur) => (cur.active < min.active ? cur : min), healthyNodes[0]);
+      } else {
+        chosen = healthyNodes[Math.floor(Math.random() * healthyNodes.length)];
+      }
+
+      chosen.served += 1;
+      lbLog.style.color = 'var(--success)';
+      lbLog.textContent = `LB (${algo.toUpperCase()}) → routed to ${chosen.id} (tổng ${chosen.served} reqs)`;
+      renderNodes();
+    }
+
+    document.getElementById('sendOneBtn').addEventListener('click', dispatchOne);
+    document.getElementById('sendTwelveBtn').addEventListener('click', () => {
+      for (let i = 0; i < 12; i++) dispatchOne();
+    });
+    document.getElementById('resetLbBtn').addEventListener('click', () => {
+      nodes[0].healthy = true; nodes[0].served = 0; nodes[0].active = 4;
+      nodes[1].healthy = true; nodes[1].served = 0; nodes[1].active = 1;
+      nodes[2].healthy = true; nodes[2].served = 0; nodes[2].active = 1;
+      rrIndex = 0;
+      lbLog.style.color = 'var(--text-muted)';
+      lbLog.textContent = 'Đã reset toàn bộ node về trạng thái ban đầu.';
+      renderNodes();
+    });
+
+    renderNodes();
+  </script>
+</body>
+</html>

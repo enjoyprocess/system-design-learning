@@ -11,10 +11,11 @@
     <nav class="topnav no-print">
       <a class="brand" href="./roadmap.html">System Design Workspace</a>
       <div class="links">
-        <a href="../lessons/0001-from-single-server-to-scale.html">Bài 0001: Từ 1 Server đến Scale</a>
-        <a href="../lessons/0002-networking-and-client-resilience.html">Bài 0002: Networking &amp; Resilience</a>
+        <a href="../lessons/0001-from-single-server-to-scale.html">Bài 0001: Scale</a>
+        <a href="../lessons/0002-networking-and-client-resilience.html">Bài 0002: Networking</a>
+        <a href="../lessons/0003-load-balancing-and-cdn.html">Bài 0003: LB &amp; CDN</a>
         <a href="./roadmap.html">Lộ trình 16 tuần</a>
-        <a href="./glossary.html"><strong>Từ điển thuật ngữ (Glossary)</strong></a>
+        <a href="./glossary.html"><strong>Glossary</strong></a>
       </div>
     </nav>
 
@@ -162,6 +163,34 @@
           <td><strong>Idempotency (Tính lũy đẳng)</strong></td>
           <td>Tính chất đảm bảo một yêu cầu dù bị gửi lặp lại nhiều lần (do client retry khi timeout) vẫn chỉ tạo ra kết quả như thực thi đúng 1 lần nhờ gắn <code>Idempotency-Key</code>.</td>
           <td>Giúp lệnh <code>POST /v1/crashes</code> gắn <code>event_id</code> an toàn khi retry mà không lưu trùng crash log.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>5. Cân Bằng Tải &amp; Phân Phối Nội Dung (Load Balancing &amp; CDN)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:24%">Thuật ngữ</th>
+          <th>Định nghĩa chuẩn xác</th>
+          <th style="width:32%">Liên hệ thực tế / Android Analogy</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr id="l4-vs-l7">
+          <td><strong>L4 vs L7 Load Balancer</strong></td>
+          <td><strong>L4</strong> định tuyến nhanh theo IP/TCP/UDP port (không đọc nội dung). <strong>L7</strong> đọc URL path, HTTP headers, cookies để định tuyến thông minh, kết thúc TLS và lọc bảo mật.</td>
+          <td>L7 giống <em>Intent Resolver</em> (đọc nội dung để giao đúng handler); L4 chỉ chuyển gói tin thô.</td>
+        </tr>
+        <tr id="lb-algorithms">
+          <td><strong>LB Algorithms</strong></td>
+          <td>Các chiến lược chia tải: <em>Round Robin</em> (luân phiên), <em>Weighted Round Robin</em> (theo trọng số), <em>Least Connections</em> (ưu tiên node rảnh nhất), <em>IP Hash</em> (cố định theo IP client).</td>
+          <td>Tránh dùng <em>IP Hash</em> với app mobile vì hàng vạn máy 4G/5G dùng chung IP qua Carrier-Grade NAT.</td>
+        </tr>
+        <tr id="cdn-push-pull">
+          <td><strong>CDN: Pull vs Push</strong></td>
+          <td><strong>Pull CDN</strong> tự kéo file từ Origin khi cache miss (dễ vận hành). <strong>Push CDN</strong> chủ động upload file lên Edge trước khi phát hành (tránh bão cache miss ở Origin).</td>
+          <td>Dùng <em>Pull CDN</em> cho Remote Config/static web; dùng <em>Push CDN</em> cho bản cập nhật APK/OTA nặng.</td>
         </tr>
       </tbody>
     </table>
