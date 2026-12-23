@@ -16,6 +16,8 @@
   Chuẩn mực thực chiến từ AWS về cách thiết kế Timeout, Retry Budget, Exponential Backoff + Full Jitter và Idempotency. Dùng cho: Bài 0002 & mọi thiết kế Client-Server / Microservices.
 - [Book: _High Performance Browser Networking_ by Ilya Grigorik](https://hpbn.co/)
   Tài liệu mở kinh điển về TCP, TLS, HTTP/2, HTTP/3 (QUIC), WebSockets, SSE và tối ưu mạng di động. Dùng cho: Bài 0002 & phần Hybrid Mobile-Backend.
+- [Docs: _Redis Documentation — Key Eviction & Caching Patterns_](https://redis.io/docs/latest/develop/reference/eviction/)
+  Tài liệu chính thức từ Redis về cơ chế đào thải bộ nhớ (LRU, LFU, TTL), `SET NX EX` distributed lock và các pattern bộ nhớ đệm phân tán. Dùng cho: Bài 0004 & DroidPulse Lab v2.
 
 ## Wisdom (Communities)
 

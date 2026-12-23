@@ -14,6 +14,7 @@
         <a href="../lessons/0001-from-single-server-to-scale.html">Bài 0001: Scale</a>
         <a href="../lessons/0002-networking-and-client-resilience.html">Bài 0002: Networking</a>
         <a href="../lessons/0003-load-balancing-and-cdn.html">Bài 0003: LB &amp; CDN</a>
+        <a href="../lessons/0004-distributed-caching-and-redis.html">Bài 0004: Caching</a>
         <a href="./roadmap.html">Lộ trình 16 tuần</a>
         <a href="./glossary.html"><strong>Glossary</strong></a>
       </div>
@@ -191,6 +192,39 @@
           <td><strong>CDN: Pull vs Push</strong></td>
           <td><strong>Pull CDN</strong> tự kéo file từ Origin khi cache miss (dễ vận hành). <strong>Push CDN</strong> chủ động upload file lên Edge trước khi phát hành (tránh bão cache miss ở Origin).</td>
           <td>Dùng <em>Pull CDN</em> cho Remote Config/static web; dùng <em>Push CDN</em> cho bản cập nhật APK/OTA nặng.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>6. Bộ Nhớ Đệm Phân Tán (Distributed Caching)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:24%">Thuật ngữ</th>
+          <th>Định nghĩa chuẩn xác</th>
+          <th style="width:32%">Liên hệ thực tế / Android Analogy</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr id="cache-patterns">
+          <td><strong>Cache Patterns (Cache-Aside, Read/Write-Through, Write-Back)</strong></td>
+          <td><strong>Cache-Aside</strong> để app tự đọc/nạp cache khi miss. <strong>Read-Through</strong> giao cache layer tự nạp. <strong>Write-Through</strong> ghi đồng bộ cả cache lẫn DB. <strong>Write-Back</strong> ghi cache trước rồi flush bất đồng bộ xuống DB.</td>
+          <td>Giống chuỗi <code>LruCache</code> (RAM) → <code>DiskLruCache</code> → Network trên Android; dùng <em>Write-Through</em> cho Remote Config cần nhất quán ngay.</td>
+        </tr>
+        <tr id="eviction-policies">
+          <td><strong>Eviction Policies (LRU, LFU, FIFO, TTL)</strong></td>
+          <td>Chính sách giải phóng RAM khi cache đầy: <strong>LRU</strong> (lâu chưa dùng), <strong>LFU</strong> (ít dùng nhất), <strong>FIFO</strong> (vào trước ra trước), kết hợp <strong>TTL</strong> (thời hạn sống của key).</td>
+          <td><code>LruCache</code> trên Android dùng LRU; dữ liệu có <em>Hot Key</em> rõ rệt như cấu hình toàn cục hợp với LFU + TTL.</td>
+        </tr>
+        <tr id="cache-stampede">
+          <td><strong>Cache Stampede (Thundering Herd)</strong></td>
+          <td>Khi một <em>Hot Key</em> vừa hết TTL đúng lúc có hàng nghìn request đồng thời → tất cả cùng miss và đánh sập DB. Chống bằng <strong>Singleflight</strong>, <strong>Distributed Lock (<code>SET NX EX</code>)</strong>, hoặc <strong>Proactive Refresh</strong>.</td>
+          <td>Tương đương bài toán nhiều luồng cùng fetch lại 1 token hết hạn trên app; chỉ nên để 1 request làm mới rồi chia sẻ kết quả.</td>
+        </tr>
+        <tr id="cache-penetration-avalanche">
+          <td><strong>Cache Penetration &amp; Avalanche</strong></td>
+          <td><strong>Penetration</strong>: query ID không tồn tại xuyên thẳng xuống DB (chặn bằng <em>Null Caching</em> hoặc <em>Bloom Filter</em>). <strong>Avalanche</strong>: nhiều key hết hạn cùng giây (chống bằng <em>Jittered TTL</em>).</td>
+          <td>Giống bot spam <code>device_id</code> giả vào <code>/v1/device-status</code> (Penetration) hoặc toàn bộ key cùng TTL 60s hết hạn đồng loạt (Avalanche).</td>
         </tr>
       </tbody>
     </table>

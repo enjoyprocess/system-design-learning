@@ -1,16 +1,38 @@
+import json
 import os
+import time
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 import psycopg
+import redis
 from psycopg.rows import dict_row
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 INSTANCE_ID = os.getenv("INSTANCE_ID", "api-local")
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
     "postgresql://droidpulse:droidpulse_dev_password@localhost:5432/droidpulse",
+)
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+
+CACHE_KEY = "cache:remote_config"
+LOCK_KEY = "lock:remote_config"
+CACHE_TTL_SECONDS = 15
+LOCK_TTL_SECONDS = 5
+LOCK_WAIT_TRIES = 20
+LOCK_WAIT_INTERVAL_SECONDS = 0.03
+
+METRICS_DB_QUERIES = "metrics:config_db_queries"
+METRICS_CACHE_HITS = "metrics:config_cache_hits"
+METRICS_CACHE_MISSES = "metrics:config_cache_misses"
+
+redis_client = redis.from_url(
+    REDIS_URL,
+    decode_responses=True,
+    socket_connect_timeout=1,
+    socket_timeout=1,
 )
 
 
@@ -59,13 +81,37 @@ def init_db() -> None:
         conn.commit()
 
 
+def fetch_configs_from_db(simulate_slow_db: int = 0) -> dict[str, str]:
+    if simulate_slow_db == 1:
+        time.sleep(0.15)
+    with psycopg.connect(DATABASE_URL, row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT config_key, config_value FROM remote_configs ORDER BY config_key;")
+            rows = cur.fetchall()
+    return {row["config_key"]: row["config_value"] for row in rows}
+
+
+def safe_incr(key: str) -> None:
+    try:
+        redis_client.incr(key)
+    except redis.RedisError:
+        pass
+
+
+def safe_set_cache(configs: dict[str, str]) -> None:
+    try:
+        redis_client.set(CACHE_KEY, json.dumps(configs), ex=CACHE_TTL_SECONDS)
+    except redis.RedisError:
+        pass
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
     yield
 
 
-app = FastAPI(title="DroidPulse API (Lab v1)", lifespan=lifespan)
+app = FastAPI(title="DroidPulse API (Lab v2)", lifespan=lifespan)
 
 
 class CrashReport(BaseModel):
@@ -89,14 +135,141 @@ def health(response: Response) -> dict[str, str]:
 
 
 @app.get("/v1/config")
-def get_remote_config(response: Response) -> dict[str, Any]:
+def get_remote_config(
+    response: Response,
+    mode: Literal["naive", "locked"] = Query(default="locked"),
+    simulate_slow_db: Literal[0, 1] = Query(default=0),
+) -> dict[str, Any]:
     response.headers["X-Served-By"] = INSTANCE_ID
-    with psycopg.connect(DATABASE_URL, row_factory=dict_row) as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT config_key, config_value FROM remote_configs ORDER BY config_key;")
-            rows = cur.fetchall()
-    configs = {row["config_key"]: row["config_value"] for row in rows}
-    return {"served_by": INSTANCE_ID, "configs": configs}
+
+    redis_available = True
+    try:
+        cached = redis_client.get(CACHE_KEY)
+        if cached is not None:
+            safe_incr(METRICS_CACHE_HITS)
+            response.headers["X-Cache"] = "HIT"
+            return {
+                "served_by": INSTANCE_ID,
+                "cache": "HIT",
+                "mode": mode,
+                "configs": json.loads(cached),
+            }
+    except redis.RedisError:
+        redis_available = False
+
+    if redis_available and mode == "locked":
+        lock_acquired = False
+        try:
+            lock_acquired = bool(
+                redis_client.set(LOCK_KEY, "1", nx=True, ex=LOCK_TTL_SECONDS)
+            )
+        except redis.RedisError:
+            redis_available = False
+
+        if redis_available and lock_acquired:
+            try:
+                # Double-check cache after acquiring lock in case previous holder just populated it.
+                try:
+                    cached = redis_client.get(CACHE_KEY)
+                    if cached is not None:
+                        safe_incr(METRICS_CACHE_HITS)
+                        response.headers["X-Cache"] = "HIT"
+                        return {
+                            "served_by": INSTANCE_ID,
+                            "cache": "HIT",
+                            "mode": mode,
+                            "configs": json.loads(cached),
+                        }
+                except redis.RedisError:
+                    pass
+
+                safe_incr(METRICS_CACHE_MISSES)
+                safe_incr(METRICS_DB_QUERIES)
+                configs = fetch_configs_from_db(simulate_slow_db=simulate_slow_db)
+                safe_set_cache(configs)
+                response.headers["X-Cache"] = "MISS"
+                return {
+                    "served_by": INSTANCE_ID,
+                    "cache": "MISS",
+                    "mode": mode,
+                    "configs": configs,
+                }
+            finally:
+                try:
+                    redis_client.delete(LOCK_KEY)
+                except redis.RedisError:
+                    pass
+
+        if redis_available and not lock_acquired:
+            for _ in range(LOCK_WAIT_TRIES):
+                time.sleep(LOCK_WAIT_INTERVAL_SECONDS)
+                try:
+                    cached = redis_client.get(CACHE_KEY)
+                    if cached is not None:
+                        safe_incr(METRICS_CACHE_HITS)
+                        response.headers["X-Cache"] = "HIT"
+                        return {
+                            "served_by": INSTANCE_ID,
+                            "cache": "HIT",
+                            "mode": mode,
+                            "configs": json.loads(cached),
+                        }
+                except redis.RedisError:
+                    redis_available = False
+                    break
+
+    # mode=naive, Redis unavailable fallback, or lock-wait timeout fallback
+    if redis_available:
+        safe_incr(METRICS_CACHE_MISSES)
+        safe_incr(METRICS_DB_QUERIES)
+    configs = fetch_configs_from_db(simulate_slow_db=simulate_slow_db)
+    if redis_available:
+        safe_set_cache(configs)
+    response.headers["X-Cache"] = "MISS"
+    return {
+        "served_by": INSTANCE_ID,
+        "cache": "MISS",
+        "mode": mode,
+        "configs": configs,
+    }
+
+
+@app.post("/v1/config/invalidate")
+def invalidate_remote_config(response: Response) -> dict[str, str]:
+    response.headers["X-Served-By"] = INSTANCE_ID
+    try:
+        redis_client.delete(
+            CACHE_KEY,
+            LOCK_KEY,
+            METRICS_DB_QUERIES,
+            METRICS_CACHE_HITS,
+            METRICS_CACHE_MISSES,
+        )
+    except redis.RedisError as exc:
+        raise HTTPException(status_code=503, detail=f"Redis unavailable: {exc}") from exc
+    return {"status": "invalidated", "served_by": INSTANCE_ID}
+
+
+@app.get("/v1/config/metrics")
+def get_config_metrics(response: Response) -> dict[str, Any]:
+    response.headers["X-Served-By"] = INSTANCE_ID
+    try:
+        values = redis_client.mget(
+            METRICS_DB_QUERIES,
+            METRICS_CACHE_HITS,
+            METRICS_CACHE_MISSES,
+        )
+    except redis.RedisError as exc:
+        raise HTTPException(status_code=503, detail=f"Redis unavailable: {exc}") from exc
+    db_queries = int(values[0] or 0)
+    cache_hits = int(values[1] or 0)
+    cache_misses = int(values[2] or 0)
+    return {
+        "served_by": INSTANCE_ID,
+        "db_queries": db_queries,
+        "cache_hits": cache_hits,
+        "cache_misses": cache_misses,
+    }
 
 
 @app.post("/v1/crashes", status_code=201)

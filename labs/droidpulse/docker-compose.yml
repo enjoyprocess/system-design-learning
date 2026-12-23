@@ -13,13 +13,24 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   api-1:
     build: ./app
     environment:
       INSTANCE_ID: api-1
       DATABASE_URL: postgresql://droidpulse:droidpulse_dev_password@db:5432/droidpulse
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   api-2:
@@ -27,8 +38,11 @@ services:
     environment:
       INSTANCE_ID: api-2
       DATABASE_URL: postgresql://droidpulse:droidpulse_dev_password@db:5432/droidpulse
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   nginx:

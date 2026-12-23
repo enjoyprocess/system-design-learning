@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bài 0004: Distributed Caching &amp; Redis Patterns</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+</head>
+<body>
+  <div class="container">
+    <nav class="topnav no-print">
+      <a class="brand" href="../reference/roadmap.html">System Design Workspace</a>
+      <div class="links">
+        <a href="./0001-from-single-server-to-scale.html">Bài 0001: Scale</a>
+        <a href="./0002-networking-and-client-resilience.html">Bài 0002: Networking</a>
+        <a href="./0003-load-balancing-and-cdn.html">Bài 0003: LB &amp; CDN</a>
+        <a href="./0004-distributed-caching-and-redis.html"><strong>Bài 0004: Caching</strong></a>
+        <a href="../reference/roadmap.html">Lộ trình 16 tuần</a>
+        <a href="../reference/glossary.html">Glossary</a>
+      </div>
+    </nav>
+
+    <span class="badge">Lesson 0004 · Tuần 4 [Core + Mini-Mock #2 + Lab v2]</span>
+    <span class="badge android">Kỹ năng mục tiêu: Caching Patterns, Redis &amp; Chống Lỗi Cache</span>
+    <h1>Distributed Caching &amp; Redis Patterns</h1>
+    <p class="subtitle">
+      Mục tiêu bài học: Chọn đúng chiến lược đọc/ghi cache (<em>Cache-Aside, Read-Through, Write-Through, Write-Back</em>), hiểu chính sách đào thải dữ liệu (<em>LRU, LFU, FIFO, TTL</em>), và thiết kế cơ chế chống 3 cơn ác mộng kinh điển: <strong>Cache Stampede</strong>, <strong>Cache Penetration</strong>, và <strong>Cache Avalanche</strong>.
+    </p>
+
+    <div class="callout">
+      <div class="callout-title">📚 Nguồn tham khảo chính (Primary High-Trust Sources)</div>
+      <p style="margin-bottom:0">
+        Kiến thức trong bài được đối chiếu từ <a href="https://github.com/donnemartin/system-design-primer#cache" target="_blank" rel="noopener"><em>The System Design Primer</em> (Cache)</a>, <a href="https://redis.io/docs/latest/develop/reference/eviction/" target="_blank" rel="noopener">Redis Docs (Key Eviction &amp; Caching Patterns)</a>, và <a href="https://bytebytego.com/" target="_blank" rel="noopener">ByteByteGo (Caching Strategies)</a>. Tra cứu nhanh thuật ngữ tại <a href="../reference/glossary.html#cache-patterns">Glossary</a>.
+      </p>
+    </div>
+
+    <h2>1. Bốn Chiến Lược Caching Cốt Lõi (<a href="../reference/glossary.html#cache-patterns">Cache Patterns</a>)</h2>
+    <p>
+      Đọc từ RAM (Redis) nhanh hơn đọc từ ổ cứng/SQL database hàng chục đến hàng trăm lần (~0.1 ms so với 5–50 ms). Tuy nhiên, việc đặt thêm một lớp bộ nhớ đệm luôn đặt ra câu hỏi quan trọng: <strong>ai chịu trách nhiệm nạp dữ liệu và xử lý khi dữ liệu thay đổi?</strong>
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:19%">Chiến lược</th>
+          <th style="width:33%">Cơ chế hoạt động</th>
+          <th style="width:24%">Ưu / Nhược điểm chính</th>
+          <th style="width:24%">Khi nào dùng trong phỏng vấn?</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Cache-Aside</strong><br/>(Lazy Loading)</td>
+          <td>Ứng dụng chủ động đọc Redis trước. Nếu <em>Cache Miss</em>, tự query DB rồi ghi ngược vào Redis kèm <code>TTL</code>.</td>
+          <td>Đơn giản, chịu lỗi tốt (Redis sập DB vẫn chạy). Nhược: miss đầu tiên chậm, có thể bị stale ngắn hạn.</td>
+          <td>Mặc định cho hầu hết API đọc nhiều (Read-heavy) như <code>/v1/device-status</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Read-Through</strong></td>
+          <td>Cache đứng giữa đóng vai trò lớp trừu tượng: ứng dụng chỉ hỏi cache; khi miss, chính cache provider tự kéo từ DB.</td>
+          <td>Code ứng dụng gọn gàng hơn Cache-Aside; nhưng bị phụ thuộc thư viện/cache layer riêng.</td>
+          <td>Khi hệ thống dùng cache proxy/ORM layer hỗ trợ sẵn cơ chế nạp tự động.</td>
+        </tr>
+        <tr>
+          <td><strong>Write-Through</strong></td>
+          <td>Mỗi khi có lệnh ghi, dữ liệu được ghi <em>đồng thời (đồng bộ)</em> vào cả Cache lẫn Database trước khi trả OK.</td>
+          <td>Độ nhất quán cao, ít bị cache miss sau khi ghi. Nhược: tăng độ trễ ghi (2 lần write).</td>
+          <td>Dữ liệu đọc nhiều nhưng thay đổi ít, cần nhất quán ngay như <strong>Remote Config</strong>.</td>
+        </tr>
+        <tr>
+          <td><strong>Write-Back</strong><br/>(Write-Behind)</td>
+          <td>Ghi thẳng vào Cache rồi trả OK ngay; cache gom lô (batch) đẩy bất đồng bộ xuống DB sau.</td>
+          <td>Tốc độ ghi cực nhanh, giảm tải I/O DB. Nhược: <strong>rủi ro mất dữ liệu</strong> nếu Redis crash trước khi flush.</td>
+          <td>Bộ đếm lượt xem, metrics, telemetry tạm thời chấp nhận sai số nhỏ.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout android-bridge">
+      <div class="callout-title">🤖 Liên Hệ Tư Duy Từ Android System</div>
+      <p style="margin-bottom:0">
+        Trên Android, khi tải ảnh hay dữ liệu cấu hình bạn đã quen với mô hình cache đa tầng: <strong><code>LruCache</code> (RAM)</strong> → <strong><code>DiskLruCache</code> (bộ nhớ trong)</strong> → <strong>Network</strong>.<br/>
+        Ở Backend phân tán, kiến trúc hoàn toàn tương đồng nhưng mở rộng theo không gian mạng: <strong>CDN Edge</strong> (sát người dùng, giống cache tầng ngoài) → <strong>Redis Cluster</strong> (RAM dùng chung cho mọi stateless API node, giống <code>LruCache</code> tập trung) → <strong>PostgreSQL / Disk</strong> (nguồn sự thật duy nhất). Riêng với <strong>Remote Config</strong> trên DroidPulse, ta ưu tiên <strong>Write-Through</strong> khi admin cập nhật cấu hình (ghi cả DB lẫn Redis ngay lập tức) để hàng triệu thiết bị đọc sau đó luôn nhận bản cấu hình mới nhất mà không phải chờ hết TTL cũ.
+      </p>
+    </div>
+
+    <h2>2. Chính Sách Đào Thải (Eviction Policies) &amp; 3 Cơn Ác Mộng Cache</h2>
+    <h3>Chính sách đào thải khóa khi RAM đầy (<a href="../reference/glossary.html#eviction-policies">Eviction Policies</a>)</h3>
+    <ul>
+      <li><strong>LRU (Least Recently Used):</strong> Xóa key <em>lâu rồi chưa được truy cập</em>. Phổ biến nhất cho dữ liệu có tính cục bộ theo thời gian (vừa xem xong có xác suất xem lại cao).</li>
+      <li><strong>LFU (Least Frequently Used):</strong> Xóa key có <em>tần suất truy cập thấp nhất</em>. Rất hiệu quả với hệ thống có phân phối nóng/lạnh rõ rệt (Hot Keys vs Long-tail).</li>
+      <li><strong>FIFO (First-In, First-Out):</strong> Xóa key vào trước bất kể có đang được đọc thường xuyên hay không. Đơn giản nhưng dễ xóa nhầm dữ liệu nóng.</li>
+      <li><strong>TTL (Time To Live):</strong> Gắn hạn sử dụng tự động cho từng key (ví dụ <code>EX 60</code>). Kết hợp TTL với LRU/LFU giúp kiểm soát cả dung lượng RAM lẫn độ tươi mới của dữ liệu (freshness).</li>
+    </ul>
+
+    <h3>Ba chế độ lỗi kinh điển của Distributed Cache</h3>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:21%">Lỗi (Failure Mode)</th>
+          <th style="width:30%">Nguyên nhân &amp; Hậu quả</th>
+          <th style="width:49%">Giải pháp chuẩn Production</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Cache Stampede</strong><br/>(<a href="../reference/glossary.html#cache-stampede">Thundering Herd</a>)</td>
+          <td>Một <strong>Hot Key</strong> (như <code>remote_config:global</code>) vừa hết hạn TTL đúng lúc hàng nghìn request ập vào → tất cả cùng Cache Miss và đâm thẳng xuống DB.</td>
+          <td>
+            1. <strong>Singleflight</strong> (gộp request trùng key ngay trên 1 node API).<br/>
+            2. <strong>Distributed Lock</strong> (<code>SET lock:key 1 NX EX 5</code>): chỉ 1 request duy nhất thắng khóa được query DB và nạp lại Redis; các request còn lại chờ ngắn rồi đọc lại cache.<br/>
+            3. <strong>Proactive Refresh</strong>: worker nền tự làm mới key trước khi TTL về 0.
+          </td>
+        </tr>
+        <tr>
+          <td><strong>Cache Penetration</strong><br/>(<a href="../reference/glossary.html#cache-penetration-avalanche">Xuyên thủng Cache</a>)</td>
+          <td>Kẻ tấn công hoặc bot liên tục gửi các ID <em>không tồn tại</em> (vd: <code>device_id=fake-999</code>) → cả Redis lẫn DB đều miss, không có gì để cache → DB gánh 100% tải.</td>
+          <td>
+            1. <strong>Cache Null Values</strong>: lưu giá trị rỗng đặc biệt (sentinel như <code>__NULL__</code>) kèm TTL ngắn (30–60 giây).<br/>
+            2. <strong>Bloom Filter</strong>: đặt cấu trúc xác suất gọn nhẹ phía trước Redis để chặn ngay từ vòng ngoài các key chắc chắn không tồn tại.
+          </td>
+        </tr>
+        <tr>
+          <td><strong>Cache Avalanche</strong><br/>(<a href="../reference/glossary.html#cache-penetration-avalanche">Tuyết lở Cache</a>)</td>
+          <td>Hàng loạt key khác nhau được nạp cùng lúc với <em>cùng một TTL</em> → hết hạn đồng loạt vào cùng một giây (hoặc toàn bộ cụm Redis sập) làm DB quá tải dây chuyền.</td>
+          <td>
+            1. <strong>Jittered TTL</strong>: cộng khoảng ngẫu nhiên vào TTL (vd: <code>base_ttl + random(0, 15s)</code>) để phân tán thời điểm hết hạn.<br/>
+            2. <strong>Redis Cluster / Sentinel</strong> + Circuit Breaker bảo vệ DB khi cache cụm sập.
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Trình Mô Phỏng Tương Tác: Cache Stampede &amp; Distributed Lock</h2>
+    <div class="simulator">
+      <h3>🔥 Mô Phỏng 200 Requests Đồng Thời Vào <code>/v1/config</code> Khi Hết TTL</h3>
+      <p style="font-size:0.93rem; color:var(--text-muted)">
+        So sánh hai cơ chế khi khóa <code>config:global</code> vừa hết hạn đúng lúc lưu lượng đỉnh ập vào. Hãy chọn số lượng request đồng thời và bấm nút chạy để quan sát sự chênh lệch tải dội xuống PostgreSQL.
+      </p>
+
+      <div style="display:flex; flex-wrap:wrap; gap:0.85rem; align-items:center; margin-bottom:1.15rem;">
+        <label style="font-size:0.9rem; color:var(--text-muted); display:flex; align-items:center; gap:0.5rem;">
+          Requests đồng thời:
+          <input id="reqSlider" type="range" min="20" max="500" step="20" value="200" />
+          <strong id="reqCountLabel" style="color:var(--text); min-width:3ch;">200</strong>
+        </label>
+        <button id="runNaiveBtn" type="button" style="padding:0.55rem 0.95rem; border-radius:6px; border:1px solid var(--danger); background:var(--danger-soft); color:var(--danger); font-weight:700; cursor:pointer;">Chạy Naive Cache-Aside</button>
+        <button id="runLockBtn" type="button" style="padding:0.55rem 0.95rem; border-radius:6px; border:1px solid var(--android); background:var(--android-soft); color:var(--android); font-weight:700; cursor:pointer;">Chạy Redis Lock (SET NX EX)</button>
+        <button id="resetSimBtn" type="button" style="padding:0.55rem 0.9rem; border-radius:6px; border:1px solid var(--border); background:var(--surface-alt); color:var(--text); font-weight:600; cursor:pointer;">Reset</button>
+      </div>
+
+      <div class="grid-2" style="margin-top:0.5rem; margin-bottom:1rem;">
+        <div class="card" style="background:var(--surface-alt); border-color:var(--border);">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+            <strong style="color:var(--danger);">Naive Cache-Aside</strong>
+            <span id="naiveBadge" style="font-size:0.75rem; font-weight:700; color:var(--text-muted);">CHƯA CHẠY</span>
+          </div>
+          <div style="font-size:0.88rem; color:var(--text-muted); margin-bottom:0.5rem;">
+            Query đập xuống PostgreSQL: <strong id="naiveDbCount" style="color:var(--danger); font-size:1.15rem;">0</strong>
+          </div>
+          <div style="background:var(--bg); border:1px solid var(--border); border-radius:6px; height:18px; overflow:hidden;">
+            <div id="naiveBar" style="height:100%; width:0%; background:var(--danger); transition:width 0.35s ease;"></div>
+          </div>
+          <div id="naiveMeta" style="font-size:0.82rem; color:var(--text-muted); margin-top:0.5rem;">DB CPU spike: —</div>
+        </div>
+
+        <div class="card" style="background:var(--surface-alt); border-color:var(--border);">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+            <strong style="color:var(--android);">Redis Lock (<code>SET NX EX</code>)</strong>
+            <span id="lockBadge" style="font-size:0.75rem; font-weight:700; color:var(--text-muted);">CHƯA CHẠY</span>
+          </div>
+          <div style="font-size:0.88rem; color:var(--text-muted); margin-bottom:0.5rem;">
+            Query đập xuống PostgreSQL: <strong id="lockDbCount" style="color:var(--success); font-size:1.15rem;">0</strong>
+          </div>
+          <div style="background:var(--bg); border:1px solid var(--border); border-radius:6px; height:18px; overflow:hidden;">
+            <div id="lockBar" style="height:100%; width:0%; background:var(--success); transition:width 0.35s ease;"></div>
+          </div>
+          <div id="lockMeta" style="font-size:0.82rem; color:var(--text-muted); margin-top:0.5rem;">Các request chờ rồi đọc lại cache: —</div>
+        </div>
+      </div>
+
+      <div id="simLog" style="background:var(--surface-alt); border:1px solid var(--border); border-radius:6px; padding:0.75rem 1rem; font-family:var(--font-mono); font-size:0.83rem; color:var(--text-muted); min-height:2.4rem;">
+        Sẵn sàng. Chọn số request đồng thời và bấm một trong hai nút để mô phỏng!
+      </div>
+    </div>
+
+    <div class="quiz-section">
+      <h2>4. Kiểm Tra Trí Nhớ Dài Hạn (Retrieval Practice)</h2>
+
+      <!-- Quiz 1: All options have exactly 7 words; data-correct="2" -->
+      <div class="quiz-card" data-correct="2" data-explanation="Chiến lược Write-Through ghi đồng bộ dữ liệu vào cả Cache (Redis) lẫn Database (PostgreSQL) ngay khi admin cập nhật. Nhờ đó, hàng triệu thiết bị Android đọc Remote Config sau đó luôn thấy ngay bản mới nhất mà không phải chờ TTL hết hạn.">
+        <div class="quiz-question">
+          Câu 1: Khi cập nhật <em>Remote Config</em> quan trọng cần đồng bộ ngay cả Redis lẫn PostgreSQL để luồng đọc luôn thấy bản mới nhất, chiến lược caching nào phù hợp nhất?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Ghi bất đồng bộ rồi xóa sau</button>
+          <button class="quiz-option">Đợi người dùng đọc rồi mới nạp</button>
+          <button class="quiz-option">Ghi đồng thời cả đệm lẫn kho</button>
+          <button class="quiz-option">Chỉ lưu trên máy khách di động</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <!-- Quiz 2: All options have exactly 7 words; data-correct="0" -->
+      <div class="quiz-card" data-correct="0" data-explanation="Đây là hiện tượng Cache Penetration: request chứa ID không tồn tại xuyên thẳng qua Redis xuống DB. Cách chặn chuẩn là Cache Null Values (kèm TTL ngắn như 30–60 giây) và/hoặc đặt Bloom Filter phía trước để loại nhanh các key chắc chắn không có trong hệ thống.">
+        <div class="quiz-question">
+          Câu 2: Hệ thống bị bot liên tục gửi hàng nghìn <code>device_id</code> giả không tồn tại tới <code>/v1/device-status</code> làm mọi request xuyên thẳng xuống PostgreSQL (<em>Cache Penetration</em>). Cặp giải pháp nào chặn lỗi này hiệu quả nhất?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Lưu giá trị rỗng hoặc lọc Bloom</button>
+          <button class="quiz-option">Tăng dung lượng bộ nhớ máy chủ</button>
+          <button class="quiz-option">Bỏ thời gian hết hạn của khóa</button>
+          <button class="quiz-option">Tắt bộ nhớ đệm trên toàn cụm</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <!-- Quiz 3: All options have exactly 7 words; data-correct="1" -->
+      <div class="quiz-card" data-correct="1" data-explanation="Cache Avalanche xảy ra khi hàng loạt key hết hạn cùng một thời điểm gây tăng tải đột biến lên DB. Thêm khoảng ngẫu nhiên (Jittered TTL, ví dụ base_ttl + random(0, 15s)) sẽ làm giãn thời điểm hết hạn của các key trên trục thời gian.">
+        <div class="quiz-question">
+          Câu 3: Hàng loạt key trên Redis được nạp cùng lúc với cùng TTL 60 giây, gây nguy cơ hết hạn đồng loạt đánh sập DB (<em>Cache Avalanche</em>). Cách phòng ngừa đơn giản và hiệu quả nhất là gì?
+        </div>
+        <div class="quiz-options">
+          <button class="quiz-option">Đặt thời gian sống bằng vô cực</button>
+          <button class="quiz-option">Cộng khoảng ngẫu nhiên vào thời hạn</button>
+          <button class="quiz-option">Chuyển toàn bộ lưu lượng sang ghi</button>
+          <button class="quiz-option">Giảm số lượng bản sao cơ sở</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+    </div>
+
+    <h2>5. 🎯 Mini-Mock #2 (15 Phút) &amp; Hands-On Lab v2</h2>
+
+    <div class="callout warning">
+      <div class="callout-title">🎯 Mini-Mock #2 (15 phút): DroidPulse Read-Heavy Spike &amp; Bot Attack</div>
+      <p><strong>Đề bài tình huống:</strong> Hệ thống <strong>DroidPulse</strong> đang phục vụ <strong>10 triệu thiết bị Android</strong>. Có 2 luồng traffic đang gây quá tải nghiêm trọng lên cụm PostgreSQL:</p>
+      <ul style="margin-bottom:0.75rem;">
+        <li><strong>Luồng 1 (<code>GET /v1/config</code>):</strong> Toàn bộ 10M máy đều đọc chung 1 key <code>remote_config:global</code> (<strong>Hot Key</strong>). Mỗi lần TTL hết hạn, hàng nghìn request đồng thời xuyên xuống DB (<strong>Cache Stampede</strong>).</li>
+        <li><strong>Luồng 2 (<code>GET /v1/device-status?device_id=...</code>):</strong> Bot traffic liên tục quét hàng nghìn <code>device_id</code> ngẫu nhiên không tồn tại, đánh xuyên qua Redis thẳng xuống DB (<strong>Cache Penetration</strong>).</li>
+      </ul>
+      <p style="margin-bottom:0">
+        <strong>Yêu cầu trả lời trong 15 phút:</strong> (1) Chọn chiến lược caching cho từng luồng; (2) Giải thích cách phối hợp <em>Singleflight / Redis Lock (<code>SET NX EX</code>) + Jittered TTL</em> để chống Stampede/Avalanche; (3) Đề xuất cách chặn bot <em>Cache Penetration</em> mà không làm tốn RAM Redis; (4) Nếu 1 node Redis chứa key <code>remote_config:global</code> vẫn quá tải băng thông vì <strong>Hot Key</strong>, bạn thêm tầng bảo vệ nào ở trước Redis?
+      </p>
+    </div>
+
+    <h3>🛠️ Hands-On Lab v2: DroidPulse + Redis Cache (Stampede &amp; Penetration)</h3>
+    <p>
+      Lab v2 nâng cấp trực tiếp dự án <strong>DroidPulse</strong> tại <code>./labs/droidpulse/</code> bằng việc bổ sung dịch vụ <strong>Redis</strong> để bạn tự tay kiểm chứng Cache Hit/Miss, chống Cache Stampede bằng <code>SET NX EX</code> và chống Cache Penetration bằng Null-Value Caching.
+    </p>
+    <pre><code>cd d:\system_design_learning\labs\droidpulse
+
+# 1. Khởi chạy PostgreSQL, Redis, 2 Stateless FastAPI instances (api-1, api-2) và Nginx L7 LB
+docker compose up -d --build
+
+# 2. Chạy script kiểm chứng Lab v2 (Cache-Aside, Stampede Protection, Null Caching / Penetration)
+python test_lab_v2.py
+
+# 3. (Tuỳ chọn) Quan sát trực tiếp các key &amp; TTL đang lưu trong Redis
+docker compose exec redis redis-cli KEYS "*"
+
+# 4. Dọn dẹp khi học xong
+docker compose down</code></pre>
+
+    <div class="teacher-footer">
+      <strong>👨‍🏫 Nhắc nhở từ Giáo viên (Agent):</strong><br/>
+      Sau khi hoàn thành <strong>Lab v2</strong> và chuẩn bị xong ý trả lời cho <strong>Mini-Mock #2</strong>, hãy gửi output chạy <code>test_lab_v2.py</code> cùng lời giải của bạn vào cửa sổ chat để mình phản biện theo chuẩn phỏng vấn Senior!
+    </div>
+  </div>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    const reqSlider = document.getElementById('reqSlider');
+    const reqCountLabel = document.getElementById('reqCountLabel');
+    const naiveBadge = document.getElementById('naiveBadge');
+    const naiveDbCount = document.getElementById('naiveDbCount');
+    const naiveBar = document.getElementById('naiveBar');
+    const naiveMeta = document.getElementById('naiveMeta');
+    const lockBadge = document.getElementById('lockBadge');
+    const lockDbCount = document.getElementById('lockDbCount');
+    const lockBar = document.getElementById('lockBar');
+    const lockMeta = document.getElementById('lockMeta');
+    const simLog = document.getElementById('simLog');
+
+    reqSlider.addEventListener('input', () => {
+      reqCountLabel.textContent = reqSlider.value;
+    });
+
+    document.getElementById('runNaiveBtn').addEventListener('click', () => {
+      const n = parseInt(reqSlider.value, 10);
+      naiveDbCount.textContent = String(n);
+      naiveBar.style.width = '100%';
+      naiveBadge.textContent = 'STAMPEDE!';
+      naiveBadge.style.color = 'var(--danger)';
+      naiveMeta.textContent = `Tất cả ${n} requests cùng Cache Miss → DB CPU spike nghiêm trọng!`;
+      simLog.style.color = 'var(--danger)';
+      simLog.textContent = `[NAIVE] ${n} concurrent GET /v1/config (TTL expired) → ${n} queries hit PostgreSQL cùng lúc!`;
+    });
+
+    document.getElementById('runLockBtn').addEventListener('click', () => {
+      const n = parseInt(reqSlider.value, 10);
+      const waiters = n - 1;
+      const pct = Math.max(2, Math.round((1 / n) * 100));
+      lockDbCount.textContent = '1';
+      lockBar.style.width = `${pct}%`;
+      lockBadge.textContent = 'PROTECTED';
+      lockBadge.style.color = 'var(--success)';
+      lockMeta.textContent = `1 request giữ lock nạp DB; ${waiters} requests còn lại chờ ngắn rồi Cache Hit.`;
+      simLog.style.color = 'var(--success)';
+      simLog.textContent = `[LOCK] ${n} concurrent GET /v1/config → 1 request thắng SET lock:config 1 NX EX 5 (1 DB query), ${waiters} requests đọc lại từ Redis!`;
+    });
+
+    document.getElementById('resetSimBtn').addEventListener('click', () => {
+      naiveDbCount.textContent = '0';
+      naiveBar.style.width = '0%';
+      naiveBadge.textContent = 'CHƯA CHẠY';
+      naiveBadge.style.color = 'var(--text-muted)';
+      naiveMeta.textContent = 'DB CPU spike: —';
+      lockDbCount.textContent = '0';
+      lockBar.style.width = '0%';
+      lockBadge.textContent = 'CHƯA CHẠY';
+      lockBadge.style.color = 'var(--text-muted)';
+      lockMeta.textContent = 'Các request chờ rồi đọc lại cache: —';
+      simLog.style.color = 'var(--text-muted)';
+      simLog.textContent = 'Sẵn sàng. Chọn số request đồng thời và bấm một trong hai nút để mô phỏng!';
+    });
+  </script>
+</body>
+</html>
